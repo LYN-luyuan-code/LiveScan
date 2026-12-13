@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest>=8
+playwright>=1.50
+ruff>=0.12
+zxing-cpp>=2.2

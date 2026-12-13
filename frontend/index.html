@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>实时高斯 · 扫描工作台</title><link href="/style.css" rel="stylesheet">
+</head>
+<body>
+<header>
+  <div class="logo"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 2 29 9v14l-13 7L3 23V9Z M3 9l13 7 13-7M16 16v14M9 6l13 7v7"/><circle cx="22" cy="21" r="2" fill="currentColor"/></svg>实时高斯</div>
+  <div class="actions"><span id="status">正在连接</span><button id="pair">连接手机</button></div>
+</header>
+<main>
+  <section>
+    <img id="scene" alt="" draggable="false" decoding="async">
+    <div class="overlay"><span id="source">三维视图</span><span id="rate"></span></div>
+    <div id="empty"><div class="orbit"><i></i></div><h2 id="hint">等待手机开始扫描</h2><p id="tip">连接同一局域网，在手机端点击开始</p>
+      <button id="demo" hidden>查看模拟场景</button></div>
+    <i id="reticle" hidden aria-hidden="true"></i>
+    <div id="controls">
+      <div id="gestures">拖动调整视角 · 继续跟随手机</div>
+      <footer aria-label="模型视角">
+        <button id="follow" aria-pressed="true" title="拖动调整角度，移动时继续跟随手机">跟随我</button>
+        <button id="orbit" aria-pressed="false" title="自由旋转和平移，双击模型选择旋转中心">自由视角</button>
+        <button id="pick" aria-pressed="false" title="在模型上点一下设置旋转中心" hidden>选中心</button>
+        <button id="home" title="恢复当前模式的初始视角">复位</button>
+      </footer>
+    </div>
+  </section>
+  <aside>
+    <div class="title"><b>扫描监视器</b><small id="state">待机</small></div>
+    <div id="modePanel" hidden>
+      <button id="liveMode" type="button" role="switch" aria-checked="false" aria-label="实时模式" aria-describedby="modeState" disabled>
+        <b>实时模式</b><small id="modeState">正常累积</small><i aria-hidden="true"></i>
+      </button>
+      <div id="liveRadiusRow" hidden>
+        <label for="liveRadius">保留半径</label>
+        <small id="radiusHint"></small>
+        <select id="liveRadius" aria-describedby="radiusHint" title="实时模式以手机位置为中心，独立于采集距离和自由视角选区">
+        </select>
+      </div>
+      <small id="modeWarning" role="alert"></small>
+    </div>
+    <div id="qualityPanel" hidden>
+      <div class="qualityTitle">
+        <b id="qualityLabel">重建精度</b>
+        <small id="qualityCurrent" title="当前地图的实际体素边长，地图压实后可能增大"></small>
+      </div>
+      <div id="qualityOptions" role="group" aria-labelledby="qualityLabel" aria-describedby="qualityCurrent qualityHint" title="各档数值为初始体素边长。实际测距误差还受深度和定位质量影响。">
+        <button type="button" value="fast">流畅<span>12 mm</span></button>
+        <button type="button" value="balanced">均衡<span>8 mm</span></button>
+        <button type="button" value="high">高清<span>5 mm</span></button>
+        <button type="button" value="ultra">精细<span>3 mm</span></button>
+      </div>
+      <small id="qualityHint" role="status"></small>
+    </div>
+    <div class="hero"><small><span id="countLabel">已融合高斯</span> <span id="limit"></span></small><strong id="count">0</strong>
+      <small id="usage">地图容量占用 0%</small><progress max="2000000" value="0" id="capacity" aria-label="地图容量占用"></progress></div>
+    <div id="tracking"><b id="lock">等待定位</b><div id="guide">等待 ARCore 数据</div></div>
+    <div id="filters" hidden>
+      <label>采集距离<select id="distance" title="只影响后续采集，已有点会保留">
+        <option value="1.5">1.5 米 · 近物</option><option value="3">3 米</option>
+        <option value="5" selected>5 米</option><option value="8">8 米</option>
+      </select></label>
+      <label>选区半径<select id="region" title="限定两端预览、后续采集和导出">
+        <option value="0">全图</option><option value="0.25">25 厘米</option>
+        <option value="0.5">50 厘米</option><option value="1">1 米</option><option value="2">2 米</option>
+      </select></label>
+      <small id="filterNote" role="status"></small>
+    </div>
+    <dl id="live" hidden>
+      <div><dt>输入帧率</dt><dd id="fps">—</dd></div>
+      <div><dt>处理耗时</dt><dd id="processing">—</dd></div>
+      <div id="removedRow" hidden><dt>复扫清除</dt><dd id="removed">—</dd></div>
+      <div id="expiredRow" hidden><dt>实时淘汰</dt><dd id="expired">—</dd></div>
+    </dl>
+    <details><summary>融合详情</summary><dl id="metrics"></dl></details>
+    <div class="gpu"><small>电脑渲染</small><small id="gpuClean" hidden></small><p id="gpu">等待连接</p><small id="ai"></small></div>
+    <button id="save" disabled>导出模型　.ply</button>
+    <form id="login" hidden><input id="key" placeholder="配对码" required autocomplete="off"><button>连接</button></form><p id="error"></p>
+  </aside>
+</main>
+<dialog id="liveConfirm" aria-labelledby="liveQuestion" aria-describedby="liveImpact liveExplain">
+  <h2 id="liveQuestion">开启实时模式？</h2>
+  <p id="liveImpact">电脑和手机会同步切换。开启后会清空当前地图和选区，未导出的点无法恢复。</p>
+  <p id="liveExplain"></p>
+  <div class="modeActions">
+    <button id="liveCancel" autofocus>取消</button>
+    <button id="liveEnable">清空并开启</button>
+  </div>
+</dialog>
+<dialog id="pairing"><form method="dialog"><b>连接手机</b><button>关闭</button></form>
+<div id="qrModes"><button id="apkMode" aria-pressed="true">下载 APP</button><button id="healthMode" aria-pressed="false">测试网络</button></div><div id="qr"></div>
+<p>手机连接同一 Wi-Fi，在 APP 内分开填写三栏</p>
+<dl class="credentials"><dt>局域网 IPv4</dt><dd><code id="address"></code></dd><dt>端口</dt><dd><code id="port"></code></dd><dt>配对码</dt><dd><code id="code"></code></dd></dl>
+<p id="phoneState">等待手机连接</p>
+<p id="linkNote" role="status">点「连接」，上传和模型都在线后点「开始」。</p></dialog>
+<script src="/app.js"></script>
+</body></html>

@@ -1,0 +1,7 @@
+* text=auto
+*.cmd text eol=crlf
+*.bat text eol=crlf
+android/gradlew text eol=lf
+*.jar binary
+*.jpg binary
+*.ico binary
