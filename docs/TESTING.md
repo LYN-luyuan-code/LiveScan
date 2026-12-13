@@ -63,3 +63,31 @@ Remove-Item Env:RGSCAN_FP32
 |实时 / Live|Balanced and Ultra at capacity retained 320,000 and 400,000 points. Wide test retained 225,527 points beyond 12 m with a 16 m radius.|
 |客户端 / Clients|Edge preview, isolated QR, APK byte comparison, sign-in and reload passed. Two JVM loopback servers passed pairing, history and switching. WPF passed isolated start, preview, quality selection, restart and shutdown.|
 |Android|Existing 2.0-debug, versionCode 11, ARM64. APK v2 signature and zip alignment verified.|
+|原生 / Native|153 passed with a fresh x64 DLL from `scripts/build_native.py` (Zig 0.13.0 toolchain).|
+|NumPy|131 passed, 22 hardware-specific skips with `RGSCAN_NUMPY=1`.|
+|首次部署 / Bootstrap|Fresh virtual environment, dependency check and GPU check passed. An optional pip version lookup had a transient TLS error.|
+|解压测试 / Extracted build|30 depth, CUDA policy, native, precision and visibility tests passed. QR and APK checks passed. One browser disconnect produced a Windows asyncio connection-reset warning.|
+
+## 60 秒实时压测 / 60-second live benchmark
+
+合成 RGS2，256×192 深度，100 个特征，5 米半径，两个独立 960×640 JPEG 视角。使用回环网络、原生 DLL 和 OpenGL，未开 AI。安装依赖的后台任务与测试有重叠。GPU 利用率为整卡采样，不能用两次结果判断档位快慢。
+
+Synthetic RGS2, 256×192 depth, 100 features, 5 m radius, two independent 960×640 JPEG viewers. Loopback transport, native fusion and OpenGL, AI disabled. Dependency installation overlapped with these runs. GPU usage is device-wide. The numbers describe these runs only and cannot rank presets.
+
+|Preset|Input FPS|Follow / orbit FPS|ACK P50 / P95 ms|GPU median / peak|Rejected|
+|---|---:|---:|---:|---:|---:|
+|Balanced|14.94|14.94 / 14.97|56.75 / 129.49|89% / 95%|0|
+|Ultra|18.25|18.25 / 18.25|52.26 / 78.56|94% / 98%|0|
+
+## CUDA 与参考路径 / CUDA and reference paths
+
+在隔离 Python 3.12 环境安装 `backend/requirements-gpu.txt` 和 `onnx==1.17.0`。使用已校验的本地 FP32 权重，重新生成 FP16 缓存。未从零验证模型下载。RTX 2080（计算能力 7.5）实测 CUDA 12.8、cuDNN 9.8 和 ONNX Runtime GPU 1.22.0。两种精度均通过 CUDA 执行提供程序和输出有效性检查。
+
+In a fresh Python 3.12 environment, `pip check` passed. The test used a verified local FP32 model and regenerated FP16 weights. An initial model download was not exercised. The RTX 2080 (compute capability 7.5) passed inference checks on CUDA 12.8, cuDNN 9.8 and ONNX Runtime GPU 1.22.0.
+
+|Precision|10-run mean, 294×392 output|Synthetic RGS2 integration|
+|---|---:|---|
+|FP16|42.99 ms|Balanced and Ultra each passed 12 inferences with both views.|
+|FP32|58.39 ms|High passed 12 inferences with both views.|
+
+NumPy Ultra 的合成墙面 P95 误差为 4.74 mm。上述误差仅针对指定合成场景。The NumPy Ultra reference run measured a synthetic wall P95 error of 4.74 mm. These figures do not predict real-world measurement accuracy.
