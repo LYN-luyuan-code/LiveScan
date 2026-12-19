@@ -1,6 +1,6 @@
 # LiveScan 实时高斯
 
-**简体中文** · [English](README.en.md) · [从源码部署](#从源码部署) · [测试记录](docs/TESTING.md)
+**简体中文** · [English](README.en.md) · [下载 v3.3.0](https://github.com/LYN-luyuan-code/LiveScan/releases/tag/v3.3.0) · [从源码部署](#从源码部署) · [测试记录](docs/TESTING.md)
 
 **3.3 纯视觉版**（兼容 Android 3.1）使用普通 Android 后置相机。手机上传 JPEG、内参、时间戳及可选初始重力参考，Windows 估计相机运动与室内深度，融合高斯模型并将不同视角回传给手机和电脑。无需 ARCore。距离、尺寸与导出尺度都是估计值。
 
@@ -11,7 +11,7 @@
 ## 先跑起来
 
 1. **电脑**准备 Windows x64、支持当前显卡的 NVIDIA 驱动、[Python 3.12 x64](https://www.python.org/downloads/windows/)（含 `py` 启动器）。使用桌面控制台还需要 [.NET 8 Desktop Runtime x64](https://dotnet.microsoft.com/download/dotnet/8.0)。只用网页可以跳过 .NET。
-2. 按[从源码部署](#从源码部署)构建 Windows 3.3 和 Android 3.1-debug，或完整解压已构建的 3.3 **LiveScan-Desktop.zip** 到可写目录。包内有 Windows 控制台、原生 DLL、网页和 APK。手机与电脑均使用支持 RGS3 的版本。
+2. 下载 [v3.3.0](https://github.com/LYN-luyuan-code/LiveScan/releases/tag/v3.3.0) 的 **LiveScan-Desktop.zip**，用同页的 **SHA256SUMS.txt** 验证后完整解压到可写目录。包内有 Windows 控制台、原生 DLL、网页和 Android 3.1-debug APK。也可按[从源码部署](#从源码部署)构建。手机与电脑均使用支持 RGS3 的版本。
 3. 在解压目录双击 **Start.cmd**。首次启动联网安装 Python 依赖和室内权重（约 99 MB），默认 CPU 深度推理。已配好 CUDA 的电脑可直接使用 **Start-AI.cmd**，保留命令窗口，浏览器自动打开[本机工作台](http://127.0.0.1:8765/)。可先点「查看模拟场景」验证预览。也可在 PowerShell 运行 `.\Start.cmd --check-gpu`，只测试合成帧，不监听端口、不访问现有地图。完成首次安装后，双击 **Start-Desktop.cmd** 可管理服务、预览和导出。
 4. **手机**需要 Android 8.0 以上和相机权限。两端连同一可信局域网，在工作台点「连接手机」扫码覆盖安装 **LiveScan.apk**。调试签名需与旧版一致。
 5. 打开手机「实时高斯」，分别输入电脑 IPv4、端口（默认 8765）及配对码。点「连接」，等上传和模型都在线，点「开始」。先对准带有纹理的静物，保持手机竖直、平视，再缓慢移动。光线暗时点「补光」，再点「关灯」关闭。跟踪暂停时缓慢退回之前扫过的画面。

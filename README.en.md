@@ -1,6 +1,6 @@
 # LiveScan
 
-[简体中文](README.md) · **English** · [Build from source](#build-from-source) · [Tests](docs/TESTING.md)
+[简体中文](README.md) · **English** · [Download v3.3.0](https://github.com/LYN-luyuan-code/LiveScan/releases/tag/v3.3.0) · [Build from source](#build-from-source) · [Tests](docs/TESTING.md)
 
 LiveScan 3.3 (compatible with Android 3.1) uses an ordinary rear camera. The PC estimates depth and motion from JPEGs, timestamps and camera intrinsics. An optional gravity reference levels the first valid frame. No ARCore installation is needed. Distances, scale and exported positions are estimates.
 
@@ -11,7 +11,7 @@ LiveScan 3.3 (compatible with Android 3.1) uses an ordinary rear camera. The PC 
 ## Deploy and make your first scan
 
 1. **PC** — Use Windows x64, a recent NVIDIA driver and [64-bit Python 3.12](https://www.python.org/downloads/windows/) with the Windows `py` launcher. The optional desktop console requires the [.NET 8 Desktop Runtime x64](https://dotnet.microsoft.com/download/dotnet/8.0). The browser UI works without .NET.
-2. **Bundle** — [Build Windows 3.3 and Android 3.1-debug from source](#build-from-source), or extract an existing 3.3 **LiveScan-Desktop.zip** into a writable directory. Use RGS3-compatible versions on both devices. The first launch downloads verified indoor model weights.
+2. **Bundle** — Download **LiveScan-Desktop.zip** from [v3.3.0](https://github.com/LYN-luyuan-code/LiveScan/releases/tag/v3.3.0), verify it against **SHA256SUMS.txt**, and extract the entire archive into a writable directory. The bundle includes the Windows console, native DLL, web UI and Android 3.1-debug APK. You can also [build from source](#build-from-source). Use RGS3-compatible versions on both devices.
 3. **Start** — Double-click **Start.cmd**. Initial Python setup needs internet access. Keep the terminal open. Open the [local workbench](http://127.0.0.1:8765/) if it does not open automatically. Try **查看模拟场景** (synthetic demo) on an empty server. For a standalone synthetic test, run `.\Start.cmd --check-gpu` in PowerShell. This opens no sockets and never touches a running map. After initial setup, **Start-Desktop.cmd** opens the desktop console for local service control, preview and export.
 4. **Phone** — Use Android 8.0+ with camera permission. On the same trusted LAN, scan the QR code under **连接手机** to install the 3.1 debug build. Use **补光** for the torch in dim light.
 5. **Pair** — In 实时高斯, enter the PC's LAN IPv4 address, port (default 8765) and pairing code in separate fields. Press **连接** (connect). Wait for both upload and preview channels to come online, then tap **开始** (start). Move slowly sideways across a well-lit, textured surface. Watch the tracking indicator and point count. Move back to a known view after tracking loss.
