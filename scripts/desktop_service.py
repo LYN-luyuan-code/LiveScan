@@ -109,7 +109,7 @@ def start(port, ai):
         exe = ROOT / ".venv" / "Scripts" / "python.exe"
         if not exe.is_file() or not (ROOT / "backend" / "server.py").is_file():
             return result("error", "请先在项目目录运行 Start.cmd 初始化服务环境")
-        host = "0.0.0.0" if port == PORT else "127.0.0.1"
+        host = "0.0.0.0" if port in (PORT, 8766) else "127.0.0.1"
         args = [str(exe), "-m", "backend.server", "--host", host, "--port", str(port)]
         if ai:
             args.append("--ai")
@@ -124,6 +124,7 @@ def start(port, ai):
         child = subprocess.Popen(
             args,
             cwd=ROOT,
+            env={**os.environ, "RGSCAN_DESKTOP_EVENTS": str(port)},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -133,7 +134,7 @@ def start(port, ai):
         return result("starting", "正在启动服务", psutil.Process(child.pid), ai)
 
 
-def status(process, port):
+def status(process, port, stop_input=False):
     # Verify the accepted connection before sending a key. Pin both requests
     # to that one socket, without proxies, redirects or automatic reconnects.
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
@@ -178,6 +179,28 @@ def status(process, port):
             or info.get("state") not in ("idle", "stopped", "paused", "scanning")
         ):
             raise ValueError
+        if stop_input and info.get("source") in ("usb", "rtmp"):
+            capture = info.get("pc_input", {})
+            if not isinstance(capture, dict):
+                raise ValueError
+            if capture.get("phase") in ("waiting", "running", "paused", "stopping"):
+                # A hard stop of the Windows host would otherwise orphan an
+                # FFmpeg process that is still blocked waiting for a publisher.
+                client.request(
+                    "POST",
+                    "/api/pc-input",
+                    body=json.dumps({"action": "stop", "id": capture.get("id")}),
+                    headers={
+                        "X-Scan-Key": key,
+                        "X-Workbench": "local",
+                        "Content-Type": "application/json",
+                        "Origin": f"http://127.0.0.1:{port}",
+                    },
+                )
+                response = client.getresponse()
+                response.read(4096)
+                if response.status != 200:
+                    raise ValueError
         return info
     finally:
         client.close()
@@ -191,14 +214,14 @@ def stop(port, identity, confirmed):
     if token(process) != identity:
         return result("error", "服务实例已改变，请刷新后重新确认")
     try:
-        info = status(process, port)
+        info = status(process, port, confirmed)
     except (ValueError, OSError, psutil.Error, http.client.HTTPException):
         return result("error", "无法核实服务身份或地图状态，已取消停止")
     if not confirmed and (
         info["scanner"]
         or info["map_points"]
         or info["state"] == "scanning"
-        or info.get("source") == "loading"
+        or info.get("source") in ("loading", "usb", "rtmp")
     ):
         return result("error", "有设备连接或地图数据，请刷新并确认停止影响")
     if probe(port) != current:

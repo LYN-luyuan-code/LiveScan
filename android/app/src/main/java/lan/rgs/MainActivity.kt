@@ -128,7 +128,7 @@ class MainActivity : Activity() {
             }
         }
         val top = row()
-        lensButton = button("焦段") { chooseLens() }.apply {
+        lensButton = button("镜头") { chooseLens() }.apply {
             setTextColor(mint)
             setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP)
             maxLines = 1
@@ -195,7 +195,7 @@ class MainActivity : Activity() {
         destination.cell(button("修改") { editConnection() },.85f,44)
         layout.addView(destination)
         preview = TextureView(this)
-        camera = PhoneCamera(preview,link)
+        camera = PhoneCamera(preview,link) { stage.showFront(it) }
         model = object : ImageView(this) {
             override fun performClick(): Boolean {
                 super.performClick()
@@ -225,7 +225,7 @@ class MainActivity : Activity() {
         controls.cell(button("开始",true) {
             chooseAfterPause = 0L
             if (camera.changing) {
-                Toast.makeText(this,"焦段切换中，请等待后摄就绪",Toast.LENGTH_SHORT).show()
+                Toast.makeText(this,"镜头切换中，请等待相机就绪",Toast.LENGTH_SHORT).show()
             } else if (prepareCamera()) {
                 if (paired) link.command("start") else pair(startAfterConnect = true)
             }
@@ -669,13 +669,13 @@ class MainActivity : Activity() {
             if (chooseAfterPause > 0L) {
                 if (now >= chooseAfterPause) {
                     chooseAfterPause = 0L
-                    Toast.makeText(this@MainActivity,"请等待暂停确认，再点焦段",Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity,"请等待暂停确认，再点镜头",Toast.LENGTH_SHORT).show()
                 } else if (link.canChangeLens()) {
                     chooseAfterPause = 0L
                     chooseLens()
                 }
             }
-            val label = if (camera.changing) "切换中" else "焦段 " + (camera.selected?.short ?: "")
+            val label = if (camera.changing) "切换中" else "镜头 " + (camera.selected?.short ?: "")
             if (lensButton.text != label) lensButton.text = label
             camera.notice?.let {
                 camera.notice = null
@@ -689,7 +689,7 @@ class MainActivity : Activity() {
             val info = buildString {
                 appendLine(link.summary())
                 appendLine(if (hasCameraPermission()) camera.status else "请在系统设置中允许相机")
-                append("单目估计 · 尺度可能漂移")
+                append(link.captureText(camera.selected?.front!=null))
                 if (feedback.isNotEmpty()) append("\n$feedback")
             }
             if (stats.text.toString() != info) stats.text = info
@@ -700,7 +700,7 @@ class MainActivity : Activity() {
         if (camera.changing) return
         history.cancelLookup()
         if (!link.canChangeLens()) {
-            AlertDialog.Builder(this).setTitle("暂停后切换焦段？")
+            AlertDialog.Builder(this).setTitle("暂停后切换镜头？")
                 .setMessage("等电脑确认最后一帧后再换镜头。保留当前地图，切换完请对准刚扫过的区域，点「开始」继续。")
                 .setNegativeButton("取消",null)
                 .setPositiveButton("暂停并选择") { _,_ ->
@@ -715,14 +715,26 @@ class MainActivity : Activity() {
             return
         }
         val selected = entries.indexOf(camera.selected)
+        fun switch(option: CameraOption) {
+            val message = if (camera.select(option)) {
+                if (option.front!=null && stage.mode==DisplayMode.MODEL) select(DisplayMode.BOTH)
+                "切换后对准已扫区域，点「开始」继续"
+            } else "请暂停并等待上一帧确认后再切换"
+            Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
+        }
+        val title = if (entries.any { it.front!=null }) "镜头 · 保留地图"
+            else "后摄 · 未检测到支持同步的前后双摄"
         AlertDialog.Builder(this)
-            .setTitle("后摄焦段 · 保留地图")
+            .setTitle(title)
             .setSingleChoiceItems(entries.map { it.label }.toTypedArray(),selected) { dialog,i ->
                 dialog.dismiss()
                 if (i != selected) {
-                    val message = if (camera.select(entries[i]))
-                        "切换后对准已扫区域，点「开始」继续" else "请暂停并等待上一帧确认后再切换"
-                    Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
+                    val option = entries[i]
+                    if (option.front==null) switch(option)
+                    else AlertDialog.Builder(this).setTitle("开启前后双摄建模？")
+                        .setMessage("开启后立即显示本机前摄小窗。连接支持双摄的电脑并开始后才上传两路画面。请避开人脸和私密区域。先对准有纹理的静物，再原地缓慢转身约半圈，让前摄看到后摄扫过的区域。保持慢速，直到显示已融合。未标定时只写入后摄，尺寸与位置仍可能有误差。")
+                        .setNegativeButton("取消",null)
+                        .setPositiveButton("开启双摄") { _,_ -> switch(option) }.show()
                 }
             }.setNegativeButton("取消",null).show()
     }

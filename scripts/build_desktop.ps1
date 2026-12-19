@@ -3,9 +3,9 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 Push-Location -LiteralPath $root
 try {
-    dotnet publish frontend/desktop/LiveScan.csproj -c Release --artifacts-path builds/desktop-artifacts -o builds/desktop/3.3 --nologo -p:DebugType=None -p:DebugSymbols=false
+    dotnet publish frontend/desktop/LiveScan.csproj -c Release --artifacts-path builds/desktop-artifacts -o builds/desktop/3.7 --nologo -p:DebugType=None -p:DebugSymbols=false
     if ($LASTEXITCODE -ne 0) { throw 'Desktop publish failed.' }
-    $app = (Resolve-Path -LiteralPath 'builds/desktop/3.3/LiveScan.exe').Path
+    $app = (Resolve-Path -LiteralPath 'builds/desktop/3.7/LiveScan.exe').Path
     if ($Shortcut) {
         $desktop = [Environment]::GetFolderPath('DesktopDirectory')
         # Keep this script ASCII-compatible for Windows PowerShell 5.1.
@@ -21,7 +21,11 @@ try {
             $v3 = Join-Path $root 'builds\desktop\3.0\LiveScan.exe'
             $v31 = Join-Path $root 'builds\desktop\3.1\LiveScan.exe'
             $v32 = Join-Path $root 'builds\desktop\3.2\LiveScan.exe'
-            if (($link.TargetPath -notin @($app,$legacy,$previous,$v3,$v31,$v32)) -or
+            $v33 = Join-Path $root 'builds\desktop\3.3\LiveScan.exe'
+            $v34 = Join-Path $root 'builds\desktop\3.4\LiveScan.exe'
+            $v35 = Join-Path $root 'builds\desktop\3.5\LiveScan.exe'
+            $v36 = Join-Path $root 'builds\desktop\3.6\LiveScan.exe'
+            if (($link.TargetPath -notin @($app,$legacy,$previous,$v3,$v31,$v32,$v33,$v34,$v35,$v36)) -or
                 $link.WorkingDirectory -ne $root -or $link.Arguments) {
                 throw 'Shortcut name already in use. No shortcut was changed.'
             }

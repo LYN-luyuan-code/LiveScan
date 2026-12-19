@@ -1,3 +1,32 @@
+## 3.7 Windows 桌面控制台
+
+桌面只管理已核对进程、启动目录和端口的本机实例。8765 和 8766 可分别用于常规及并行扫描。USB 和 RTMP 继续使用 3.6 的本机接口。采集操作与会清图的选项只在用户点击后发送，断线不重发。球形选区的中心属于当前预览连接，设置半径时复用该连接。桌面不占用手机扫描通道。
+
+桌面启动的后端以本机事件代码输出诊断，日志不经过手机协议或远端 HTTP 服务。退出界面保留采集服务。本次未变更 RGS3、控制 v1 或原有能力字段。
+
+## 3.6 电脑端本机输入
+
+仅本机工作台或 Windows 桌面控制台发起 `POST /api/pc-input`，须有配对请求头、回环 Host、同源 Origin 和 `X-Workbench: local`。请求为 JSON，不向手机开放管理。控制 v1、RGS3 布局和 `scanner` 的手机连接含义不变。`source` 新增 usb、rtmp，`pc_controls=1` 表示可选本机管理，`pc_input` 包含 id、kind、phase、size、dropped、message。kind 为 usb、listen 或 pull。phase 为 idle、waiting、running、paused、stopping、stopped 或 error。状态不回显流地址和图像。
+
+- `action=devices` 枚举 DirectShow 视频设备、FFmpeg 可用性与本机可选接收地址，不打开摄像头。
+- `action=start` 仅接受空图且手机断开的服务。kind 为 usb 时传枚举返回的 device 编号，listen 时传 host 和 port，pull 时传 url。可选 fov 为水平视场角（度，默认 65），fps 为每秒采样上限（默认 10）。输入进入 RGS3 视觉链路，时间取电脑收到完整帧的单调纳秒数。假设方形像素、中心主点，焦距为图像宽度除以两倍半视场角的正切。
+- `action=preview` 仅取当前最新一张 JPEG，无图返回 204。pause 停止入图但保留流和本机预览。resume 继续当前输入。stop 关闭采集，保留地图并按原规则启动精修。clear 要求 `confirm=true`，只清除已停止的电脑输入。清除已完成的模拟场景还须传 `demo=true`，不接受手机地图。这些操作都要带当前 id，过期操作无效。手机和电脑输入不共用地图，重新选源前须人工保存并清图。
+
+## 3.5 · 同步前摄和加速度
+
+两个通道的 status 均须支持 RGS3。各自在两通道协商整数 `rig_controls=1`（前后摄）和 `imu_controls=1`（加速度）。缺少某项时省去对应内容。没有任何扩展时沿用单后摄及 3.1 gravity。控制版本仍为 1。
+
+`/ws/scan` 扫描中可在一个后摄 RGS3 前紧邻发送一条 JSON 文本。示意中省略了前摄实际 Base64 数据。
+
+~~~json
+{"type":"capture","seq":24,"time_ns":2000000000,"pair":7,"front":"<Base64>","accel":[0,-9.81,0],"imu_time_ns":1998000000,"up":[0,-1,0]}
+~~~
+
+- `seq` 和 `time_ns` 必须等于同连接下一帧后摄的无符号序号和纳秒时间。中间任何消息、错误或断开均使上条附加信息失效。只对后摄发一个 ACK。可选 `up` 完全沿用 gravity 的协商和一次性语义。
+- `pair` 为 1 至 2⁶³−1 的临时双摄流编号，重开或旋转后更新。无同步图像时仅带编号。可选 `front` 为标准 Base64 编码的完整 RGS3，解码后最多 1 MiB，宽高各不超过 1920 像素，内含前摄独立内参及 JPEG，序号相同。两路使用 REALTIME 时钟，时间差绝对值最多 20 ms，前摄时间严格递增。拒绝错误或重复的辅助图像，不影响后摄。停扫、暂停、重连、换组、重置后重新标定。
+- `accel` 为 Android 加速度计的稳定窗口均值，含重力，单位 m/s²，模长 9.35 至 10.25。坐标同后摄 `up`。窗口中心 `imu_time_ns` 必须与后摄相差不超过 50 ms。只在有效视觉解上做有界倾角校正。可单独用于单后摄。
+- 新 ACK / 状态字段 `front_state` 取 off、sync、calibrating、hold、fused，分别表示关闭、等同步、等待共同视野标定、本帧前摄未融合、前摄已融合。`front_samples` 为该帧入图的前摄样本数，`front_frames` 为本地图已融合的前摄帧数，`front_skew_ms` 为本对前减后时间差或 null，`imu_state` 为 off、hold、active，`imu_correction_deg` 为本帧连续倾角修正量（度）。`level_source` 增加 accel，表示用加速度计初始化。`map_matches` 包括两路稳定表面关联数，`frames` 和 `integrated` 仍按主帧计数。
+
 # 服务接口 v1
 电脑本机网页可用 POST /api/local-pairing 初始化工作台。只接受来自回环地址的同源请求，Host 和 Origin 须匹配本机 127.0.0.1 或 localhost 与实际监听端口，且要求 X-Workbench: local。响应禁止缓存。局域网客户端仍使用原配对流程。RGS1 未变更。
 PC 监听 TCP 8765。GET /health 公开。其他数据接口及两条 WebSocket 握手都用 X-Scan-Key 请求头（网页 WS 可用 ?key=），值为根目录 .scan-key 去空白，默认 10 位小写十六进制。401 检查配对码，409 采集端占用。明文仅限可信局域网。请勿记录密钥。
@@ -101,3 +130,7 @@ RGS3、gravity_controls 和控制 v1 不变。ACK/status 可选 feature_engine= 
 
 ## 3.3 · 重访与深度诊断
 RGS3 和现有控制字段保持原定义。status/ACK 可选 depth_model 为 metric3d-v2 或 depth-anything-v2。depth_partial=true 表示该帧仅接受局部重投影支持的区域。motion_matches 统计采用短时运动预测送入几何检验后获得的匹配数。loop_moved 与 loop_merged 是本帧修正和重合后合并的旧点数，loop_events 和 loop_merged_total 为本图累计计数。体素合并与 removed、expired 分开统计。
+
+## 3.4 · 停止后生成纹理网格
+RGS3 字节、控制 v1 和手势冻结。普通累积均衡、高清和精细档，已接收至少三个不同视角且支持 OpenGL 4.3 时，手机手动 stop 触发后台优化，不要求安卓增加指令。只对本图已经通过几何校验的历史视角创建独立展示结果。重置、恢复扫描或更换地图使任务失效。锁定区域后停止只生成球内纹理网格，锁定期间未采集的区域不会补出。精修完成后更改选区会回到原高斯预览。实时模式、流畅档继续显示高斯。估计深度不得用于射线清除。GET /api/model.glb 沿用配对认证，纹理结果就绪才返回 model/gltf-binary，其他情况 409。旧的 model.ply 仍导出原始融合高斯。
+status 可选 surface_state 为 off、collecting、refining、ready、insufficient 或 failed，surface_views、surface_triangles、surface_loops 分别为缓存视角数、结果三角面数及非相邻约束数，surface_mm 为实际表面网格步长（毫米），surface_seconds 为处理耗时（秒）。这些数值都不表示测量精度。两路查看继续用 JPEG，兼容 3.1 APK。

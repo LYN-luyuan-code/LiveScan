@@ -17,7 +17,7 @@ using System.Windows.Threading;
 
 namespace LiveScan.Desktop;
 
-// A preview is an independent viewer. It never acquires /ws/scan or changes the map.
+// This viewer never acquires /ws/scan. Only an explicit selection may change the region.
 internal sealed class PreviewStream : IDisposable
 {
     private sealed class Pose
@@ -63,6 +63,22 @@ internal sealed class PreviewStream : IDisposable
         Send();
     }
 
+    // A selection is local to this connection's camera. Never replay it on reconnect.
+    private sealed record Selection(double Radius, byte[] Data, TaskCompletionSource<bool> Ack);
+    private volatile Selection? region;
+    public async Task<bool> ApplyRegion(double radius, CancellationToken token)
+    {
+        if (region != null || follow || !extended || disposed || sender == null) return false;
+        var pending = new Selection(radius, JsonSerializer.SerializeToUtf8Bytes(new { type = "filter", radius_m = radius }),
+            new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+        region = pending;
+        try
+        {
+            return sender.TryWrite(pending.Data) && await pending.Ack.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        }
+        finally { region = null; }
+    }
+
     public void Reset()
     {
         EndDrag();
@@ -89,6 +105,7 @@ internal sealed class PreviewStream : IDisposable
 
     private void Disconnect()
     {
+        region?.Ack.TrySetResult(false);
         sender = null;
         extended = false;
         EndDrag();
@@ -154,10 +171,14 @@ internal sealed class PreviewStream : IDisposable
         var frames = Queue(1);
         var commands = Queue(8);
         var token = session.Token;
+        Selection? submitted = null;
         async Task WriteAsync()
         {
             await foreach (var data in commands.Reader.ReadAllAsync(token))
+            {
+                if (region is { } pending && pending.Data == data) Volatile.Write(ref submitted, pending);
                 await socket.SendAsync(data.AsMemory(), WebSocketMessageType.Text, true, token);
+            }
         }
 
         async Task ReceiveAsync()
@@ -180,6 +201,14 @@ internal sealed class PreviewStream : IDisposable
 
                 if (result.MessageType == WebSocketMessageType.Binary)
                     frames.Writer.TryWrite(buffer.AsSpan(0, used).ToArray());
+                else if (ready && Volatile.Read(ref submitted) is { } pending && !pending.Ack.Task.IsCompleted)
+                {
+                    using var reply = JsonDocument.Parse(buffer.AsMemory(0, used));
+                    var value = reply.RootElement;
+                    if (value.GetProperty("type").ValueEquals("error")) pending.Ack.TrySetResult(false);
+                    else if (value.TryGetProperty("radius_m", out var radius) &&
+                        radius.GetDouble() == pending.Radius) pending.Ack.TrySetResult(true);
+                }
                 else if (!ready)
                 {
                     using var doc = JsonDocument.Parse(buffer.AsMemory(0, used));

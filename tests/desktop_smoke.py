@@ -25,6 +25,7 @@ def prepare(work, env):
     )
     for item in (
         "scripts/desktop_service.py",
+        "scripts/desktop_tools.py",
         "frontend/app.js",
         "frontend/index.html",
         "frontend/style.css",
@@ -49,6 +50,31 @@ def prepare(work, env):
         encoding="utf8",
     )
     (work / "builds/LiveScan.apk").write_bytes(b"synthetic-test-only")
+    # No camera or network input is opened by desktop tests. The real service still
+    # receives JPEGs through its ordinary local capture API and RGB tracker.
+    from tests.test_pc_input import jpeg
+
+    (work / "builds/sample.jpg").write_bytes(jpeg())
+    with (work / "backend/pc_input.py").open("a", encoding="utf8") as capture:
+        capture.write("""
+def devices():
+    return [("Virtual USB", 0)]
+
+def executable():
+    return "isolated-fixture"
+
+class Video:
+    def __init__(self, args):
+        self.waiting = "-listen" in args
+        self.jpg = (ROOT / "builds/sample.jpg").read_bytes()
+    async def open(self):
+        pass
+    async def read(self):
+        await asyncio.sleep(30 if self.waiting else 0.25)
+        return self.jpg
+    async def close(self):
+        pass
+""")
     packages = ROOT / ".venv/Lib/site-packages"
     if not packages.is_dir():
         raise RuntimeError("Install project dependencies in .venv before testing")
@@ -139,14 +165,14 @@ def main():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-            if port < 1024 or port == 8765:
+            if port < 1024 or port in (8765, 8766):
                 raise RuntimeError("Refusing to run on a reserved port")
         try:
             subprocess.run(
                 ["dotnet", runner, work, str(port), RESULTS],
                 cwd=work,
                 env=env,
-                timeout=100,
+                timeout=165,
                 check=True,
             )
         finally:

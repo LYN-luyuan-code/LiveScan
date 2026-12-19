@@ -19,6 +19,8 @@ class LinkTest {
     private val key = UUID.randomUUID().toString().replace("-","").take(10)
     private val messages = LinkedBlockingQueue<String>()
     private val pictures = LinkedBlockingQueue<ByteString>()
+    private var dualOffer = false
+    private var viewOffer = false
     private var gravityOffer: Any? = null
     private val order = LinkedBlockingQueue<String>()
     private val packets = LinkedBlockingQueue<ByteString>()
@@ -48,6 +50,7 @@ class LinkTest {
         .put("source",if (demo) "demo" else if (stored) "phone" else "none").put("frames",if (stored) 1 else 0)
         .put("state",state).apply {
             put("frame_versions",org.json.JSONArray(offer))
+            if (dualOffer) put("rig_controls",1).put("imu_controls",1)
             gravityOffer?.let { put("gravity_controls",it) }
             if (stored) put("frame_version",3).put("mode","vision")
             if (controls) put("view_controls",2)
@@ -63,7 +66,13 @@ class LinkTest {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             if (scan) upload = webSocket else viewer = webSocket
             val initial=JSONObject(status("idle"))
-            if (!scan) initial.put("gravity_controls",1)
+            if (!scan) {
+                initial.put("gravity_controls",1)
+                if (!viewOffer) {
+                    initial.remove("rig_controls")
+                    initial.remove("imu_controls")
+                }
+            }
             webSocket.send(initial.toString())
             if (!scan) webSocket.send(jpeg().toByteString())
         }
@@ -73,7 +82,7 @@ class LinkTest {
                 return
             }
             val cmd = JSONObject(text).getString("type")
-            if (cmd == "gravity") {
+            if (cmd == "gravity" || cmd == "capture") {
                 order.add(text)
                 return
             }
@@ -1061,6 +1070,64 @@ class LinkTest {
         link.send(link.ticket()!!,switched,jpeg())
         assertArrayEquals(switched.encode(2,jpeg()),packets.poll(2,TimeUnit.SECONDS)!!.toByteArray())
         assertEquals(listOf("start","pause","start"),messages.toList())
+    }
+
+    @Test fun captureBindsBothJpegsAndAcceleration() {
+        dualOffer = true
+        viewOffer = true
+        withServer {
+            link.command("start")
+            until { link.ticket()!=null && link.wantsPair() && link.wantsImu() }
+            val rear = sample()
+            val front = rear.copy(time=rear.time+1_000_000L)
+            link.send(link.ticket()!!,rear,jpeg(),null,7L,Encoded(front,jpeg()),
+                Acceleration(rear.time,Up(0f,-9.8f,0f)))
+            val msg = JSONObject(order.poll(2,TimeUnit.SECONDS)!!)
+            assertEquals("capture",msg.getString("type"))
+            assertEquals(7L,msg.getLong("pair"))
+            assertEquals(rear.time,msg.getLong("imu_time_ns"))
+            assertEquals(-9.8,msg.getJSONArray("accel").getDouble(1),1e-4)
+            assertArrayEquals(front.encode(1,jpeg()),java.util.Base64.getDecoder().decode(msg.getString("front")))
+            assertEquals("binary",order.poll(2,TimeUnit.SECONDS))
+            assertArrayEquals(rear.encode(1,jpeg()),packets.poll(2,TimeUnit.SECONDS)!!.toByteArray())
+        }
+    }
+
+    @Test fun waitForBothCameraChannelsBeforeUploading() {
+        viewReject = 503
+        dualOffer = true
+        withServer {
+            link.command("start")
+            until { link.scanReady() && link.summary().contains("503") }
+            assertNull(link.ticket())
+            assertFalse(link.wantsPair())
+            assertFalse(link.wantsImu())
+            assertTrue(packets.isEmpty())
+        }
+    }
+
+    @Test fun frontPreviewDistinguishesOldServerFromDisconnectedCamera() {
+        assertTrue(link.captureText(true).contains("未连接"))
+        withServer {
+            until { link.scanReady() && link.viewSupport()!=null }
+            assertTrue(link.captureText(true).contains("电脑未启用双摄"))
+            assertTrue(link.captureText(true).contains("仅本机预览"))
+            assertTrue(link.captureText(false).contains("后摄"))
+        }
+    }
+
+    @Test fun noSecondaryDataOnPartialOffer() {
+        dualOffer = true
+        withServer {
+            link.command("start")
+            until { link.ticket()!=null && link.viewSupport()!=null }
+            assertFalse(link.wantsPair())
+            assertFalse(link.wantsImu())
+            val rear = sample()
+            link.send(link.ticket()!!,rear,jpeg(),null,7L,Encoded(rear,jpeg()),
+                Acceleration(rear.time,Up(0f,-9.8f,0f)))
+            assertEquals("binary",order.poll(2,TimeUnit.SECONDS))
+        }
     }
 
     @Test fun gravityNegotiatedOnlyOnScanAndOnlyUntilFirstVision() {

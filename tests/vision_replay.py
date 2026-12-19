@@ -100,6 +100,45 @@ def score_depth(frame, stamp, reference, times, landscape):
     )
 
 
+def score_views(original, adjusted, truth):
+    t = np.array([v.stamp * 1e-9 for v in original])
+    match = np.abs(t[:, None] - truth[:, 0]).argmin(1)
+    good = np.abs(truth[match, 0] - t) < 0.03
+    if good.sum() < 3:
+        return {}
+    y = truth[match[good], 1:4]
+    y = y - y.mean(0)
+    i, j = np.nonzero(
+        (np.linalg.norm(y[:, None] - y, axis=2) < 0.22)
+        & (t[good][:, None] - t[good] > 5)
+    )
+
+    def score(views):
+        x = np.array([v.translation for v in views], float)[good]
+        x -= x.mean(0)
+        u, _, v = np.linalg.svd(x.T @ y)
+        residual = x @ u @ np.diag([1, 1, np.sign(np.linalg.det(u @ v))]) @ v - y
+        return {
+            "ate_m": round(float(np.sqrt(np.mean(np.sum(residual**2, axis=1)))), 4),
+            "revisit_m": round(
+                float(
+                    np.sqrt(np.mean(np.sum((residual[i] - residual[j]) ** 2, axis=1)))
+                ),
+                4,
+            )
+            if len(i)
+            else None,
+            "endpoint_m": round(float(np.linalg.norm(residual[-1] - residual[0])), 4),
+        }
+
+    return {
+        "scored_views": int(good.sum()),
+        "pairs": len(i),
+        "before": score(original),
+        "after": score(adjusted),
+    }
+
+
 async def run(args):
     truth = []
     depth_truth = {} if args.depth_score else None
@@ -171,6 +210,40 @@ async def run(args):
             if s.points and len(stamps) == len(packets):
                 for image in images:
                     verify(image)
+        if args.surface:
+            if args.live:
+                raise ValueError("Use normal accumulation for the surface replay")
+            from backend.detail import preview
+            from backend.glb import to_glb
+            from backend.surface import reconstruct
+
+            archive = s.archive.snapshot()
+            start = time.perf_counter()
+            mesh, adjusted = await asyncio.get_running_loop().run_in_executor(
+                s.detail_pool, reconstruct, archive, args.preset
+            )
+            s.detail = preview(mesh, adjusted, s.rig)
+            s.changed()
+            result = {
+                "surface_seconds": round(time.perf_counter() - start, 2),
+                "views": len(archive),
+                "textured": mesh.views,
+                "triangles": len(mesh.faces),
+                "step_mm": round(mesh.spacing * 1000, 2),
+                "cross_links": mesh.loops,
+            }
+            if truth:
+                result.update(score_views(archive, adjusted, truth[0]))
+            print(result, flush=True)
+            for view in (FOLLOW, ORBIT):
+                verify(await s.render(view))
+            if args.output:
+                args.output.with_suffix(".jpg").write_bytes(
+                    await s.render((0, 0, 1.65, "orbit"))
+                )
+                args.output.with_suffix(".glb").write_bytes(
+                    await asyncio.to_thread(to_glb, mesh)
+                )
         # Reference trajectory is used only for offline scoring after reconstruction.
         # Fit a rigid frame change, no scale correction, excluding held frames.
         metrics = {}
@@ -265,4 +338,6 @@ if __name__ == "__main__":
     parser.add_argument("--render-every", type=int, default=1)
     parser.add_argument("--landscape", action="store_true")
     parser.add_argument("--depth-score", action="store_true")
+    parser.add_argument("--surface", action="store_true")
+    parser.add_argument("--output", type=Path)
     asyncio.run(run(parser.parse_args()))

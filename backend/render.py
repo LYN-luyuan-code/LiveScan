@@ -7,6 +7,7 @@ import numpy as np
 from PIL import Image
 
 from .gpu_order import GpuOrder
+from .mesh_view import MeshView
 from .orbit import fit
 from .overlay import Overlay, follow_camera, unit_basis
 from .visibility import GLSL
@@ -121,6 +122,7 @@ class Renderer:
             except gl.Error:
                 logger.warning("Using synchronous readback", exc_info=True)
         self.overlay = Overlay(ctx)
+        self.surface = MeshView(ctx)
         self.vao = ctx.vertex_array(
             self.prog,
             [
@@ -135,6 +137,9 @@ class Renderer:
     def _render(self, data, view, rig):
         yaw, pitch, zoom = view[:3]
         follow = rig is not None and len(view) > 3 and view[3] == "follow"
+        mesh = getattr(data, "mesh", None)
+        if mesh is None and self.surface.mesh is not None:
+            self.surface.clear()
         observed = getattr(data, "observed", None)
         if len(data) > MAX_PREVIEW:
             stride = (len(data) + MAX_PREVIEW - 1) // MAX_PREVIEW
@@ -179,6 +184,11 @@ class Renderer:
                 "cut": float(distance * 0.70) if follow else 0.045,
                 "size": self.size,
             }
+            if mesh is not None:
+                self.surface.draw(mesh, camera)
+                if follow:
+                    self.overlay.draw(rig)
+                return
             for k, v in camera.items():
                 self.prog[k].value = v
             # Only the indices depend on the viewing angle. Reuse a read-only

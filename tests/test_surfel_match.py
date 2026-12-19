@@ -69,6 +69,12 @@ def test_repeated_sheet_merge_preserves_separate_surface(gpu):
             output, count = matcher.apply(original, new, frame, 0.008)
             assert count == 0
             np.testing.assert_array_equal(output, new)
+        guarded, count = matcher.apply(original, distant, frame, 0.008, guard=True)
+        assert not len(guarded) and count == 0
+        guarded, count = matcher.apply(original, incoming, frame, 0.008, guard=True)
+        assert count >= 0.90 * len(incoming) and len(guarded) >= count
+        if gpu:
+            assert matcher.shader is not None
         cloud = Map(voxel=0.008, capacity=10000)
         cloud.integrate(original, eye=frame.translation)
         prior = len(cloud.data)

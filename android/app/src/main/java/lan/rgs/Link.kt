@@ -134,6 +134,8 @@ class Link(private val image: (ByteString) -> Unit) {
     private var commandAt = 0L
     private val inflight = linkedMapOf<Int,Long>()
     private var version = 0
+    private var frontState = "off"
+    private var imuActive = false
     private var gravityEnabled = false
     private var gravityDone = false
     private var lastFrameNs = 0L
@@ -181,6 +183,8 @@ class Link(private val image: (ByteString) -> Unit) {
         var ready = false
         var extended = false
         var controls = false
+        var pair = false
+        var imu = false
         var label = "离线"
         var retryAt = 0L
         var delay = 500L
@@ -194,6 +198,8 @@ class Link(private val image: (ByteString) -> Unit) {
             val close = graceful && ready
             socket = null
             ready = false
+            pair = false
+            imu = false
             if (this === scan) {
                 epoch++
                 version = 0
@@ -301,6 +307,8 @@ class Link(private val image: (ByteString) -> Unit) {
                         }
                         controls = msg.optInt("view_controls") == 2
                     }
+                    pair = msg.opt("rig_controls") == 1
+                    imu = msg.opt("imu_controls") == 1
                     lastStatus = now()
                     failed = false
                     ready = true
@@ -401,7 +409,10 @@ class Link(private val image: (ByteString) -> Unit) {
     private fun feedback(msg: JSONObject) {
         if (!msg.has("alignment")) return
         alignment = msg.optString("alignment")
+        frontState = msg.optString("front_state","off")
+        imuActive = msg.optString("imu_state") == "active"
         level = when (msg.optString("level_source")) {
+            "accel" -> " · 加速度校平"
             "gravity" -> " · 重力校平"
             "camera" -> " · 首帧方向"
             else -> ""
@@ -682,6 +693,8 @@ class Link(private val image: (ByteString) -> Unit) {
         inflight.clear()
         alignment = ""
         level = ""
+        frontState = "off"
+        imuActive = false
         rejected = 0
         matches = 0
         resetPending = false
@@ -839,17 +852,34 @@ class Link(private val image: (ByteString) -> Unit) {
         pending.isEmpty() && inflight.isEmpty() && actual != "scanning"
 
     @Synchronized fun ticket(): Long? {
-        if (version != 3 || !scan.ready) return null
+        if (version != 3 || !scan.ready || !view.ready || !view.extended) return null
         val limit = 2
         if (inflight.isNotEmpty() && (now()-inflight.values.first() > 120L ||
                 (scan.socket?.queueSize() ?: 0L) > 512*1024L)) return null
         return if (scanning() && inflight.size < limit) epoch else null
     }
+    @Synchronized fun wantsPair() = scan.ready && view.ready && scan.pair && view.pair
+    @Synchronized fun wantsImu() = scan.ready && view.ready && scan.imu && view.imu
+    @Synchronized fun captureText(dual: Boolean): String {
+        val state = when {
+            !dual -> "后摄 · 单目估计"
+            !scan.ready || !view.ready -> "前摄仅本机预览 · 双通道未连接"
+            !wantsPair() -> "前摄仅本机预览 · 电脑未启用双摄，请用 3.5 以上服务"
+            !scanning() -> "前后双摄已选 · 开始后上传"
+            frontState=="calibrating" -> "标定中 · 缓慢转身让前摄看到已扫区域"
+            frontState=="fused" -> "前后双摄 · 已合入同一地图"
+            frontState=="hold" -> "前摄待定位 · 对准已扫区域"
+            else -> "前后双摄 · 等待帧同步"
+        }
+        return state + if (scanning() && wantsImu())
+            (if (imuActive) " · IMU 校正" else " · IMU 等待") else ""
+    }
     @Synchronized fun wantsGravity() = scan.ready && gravityEnabled && !gravityDone
 
     fun send(token: Long, frame: Capture, jpeg: ByteArray) = send(token,frame,jpeg,null)
 
-    fun send(token: Long, frame: Capture, jpeg: ByteArray, up: FloatArray?) {
+    internal fun send(token: Long, frame: Capture, jpeg: ByteArray, up: FloatArray?,
+                      pair: Long = 0L, front: Encoded? = null, acceleration: Acceleration? = null) {
         val number = synchronized(this) {
             if (ticket() != token || frame.time <= lastFrameNs) return
             ++seq
@@ -857,17 +887,34 @@ class Link(private val image: (ByteString) -> Unit) {
         // Packet allocation, validation and copies must not block the
         // camera, the gesture thread or the independent JPEG receiver.
         val packet = frame.encode(number,jpeg).toByteString()
+        val extra = if (pair>0 && wantsPair() && front!=null && synchronizedPair(frame.time,front.frame.time)
+            && front.jpeg.size<=1024*1024-44) {
+            front.frame.encode(number,front.jpeg).toByteString().base64()
+        } else null
         synchronized(this) {
             if (ticket() != token || number != seq) return
             if (frame.time <= lastFrameNs) return
-            // Only the scan socket can negotiate this. Keep the two sends
-            // under the same lock so no control or later frame can intervene.
-            if (wantsGravity() && up != null && up.size == 3 &&
-                up.fold(0f) { n,x -> n+x*x } in .95f*.95f..1.05f*1.05f) {
-                val vector = org.json.JSONArray()
-                for (value in up) vector.put(value.toDouble())
-                val msg = JSONObject().put("type","gravity").put("seq",number.toLong() and 0xffffffffL)
-                    .put("time_ns",frame.time).put("up",vector)
+            // Bind at most one sidecar to the next rear packet. Check negotiation
+            // again after encoding, as either socket can reconnect independently.
+            val dual = pair>0 && wantsPair()
+            val imu = acceleration?.takeIf { wantsImu() && it.time>0 &&
+                kotlin.math.abs(it.time-frame.time)<=50_000_000L &&
+                it.vector.dot(it.vector) in 9.35f*9.35f..10.25f*10.25f }
+            val gravity = up?.takeIf { wantsGravity() && it.size==3 &&
+                it.fold(0f) { n,x -> n+x*x } in .95f*.95f..1.05f*1.05f }
+            if (dual || imu!=null || gravity!=null) {
+                val kind = if (dual || imu!=null) "capture" else "gravity"
+                val msg = JSONObject().put("type",kind).put("seq",number.toLong() and 0xffffffffL)
+                    .put("time_ns",frame.time)
+                if (gravity!=null) msg.put("up",JSONArray(gravity))
+                if (dual) {
+                    msg.put("pair",pair)
+                    if (extra!=null) msg.put("front",extra)
+                }
+                if (imu!=null) {
+                    val v=imu.vector
+                    msg.put("imu_time_ns",imu.time).put("accel",JSONArray(floatArrayOf(v.x,v.y,v.z)))
+                }
                 if (scan.socket?.send(msg.toString()) != true) {
                     scan.retry("发送失败")
                     return

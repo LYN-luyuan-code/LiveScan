@@ -1,3 +1,113 @@
+# Windows 3.7 · 2026-12-19
+
+桌面与工具使用低优先级单核进程，临时工程和随机回环端口。未对现用的 8765 服务进行启停、清图、模拟或性能测试。文档里的桌面图来自合成场景。
+
+|验证|执行方法|结果|
+|---|---|---|
+|首次安装|空临时目录，复制安装脚本与后端源码，使用桌面调用的 `py -3.12 scripts/desktop_tools.py base`|新建虚拟环境、联网安装基础依赖和 ONNX Runtime，下载并校验室内及 XFeat 权重，CPU 推理自测通过。此测试约 10 分钟，时间受网络和低优先级影响。|
+|全量回归|`python -m pytest -q --tb=short`，启用正常 GPU 路径|196 项全部通过，未跳过。下方分组测试与本行存在重叠。|
+|安装包|`python scripts/package.py --desktop --versioned`，解压后用已有 Python 依赖运行 `python -m tests.distribution --isolated`、`python -m tests.pc_preview`|ZIP 的 198 个文件通过校验。根目录 LiveScan.exe 与 .NET 依赖一致。配对、安装和诊断二维码、下载的 APK、重载及输入面板均通过。原安装包摘要不变。|
+|桌面 GUI|`pwsh -NoProfile -File scripts/build_desktop.ps1`、`python -m tests.desktop_smoke`|构建成功。WPF 测试在内存中布局并点击真实控件，验证启动、安装及网络二维码、环境检测、输入、运行日志、确认与取消、模拟地图、三维预览、同连接选区及恢复全图、精度预设、导出、重新接入与确认启停。覆盖 1154 × 759 和 922 × 623 两个客户区。|
+|后端和桌面工具|设 `RGSCAN_CPU_FILTER=1` 后运行下方 pytest 命令|68 项通过，8 项 GPU 用例按环境条件跳过。包含运行中禁止安装、事件日志过滤私密参数、不同 APK 目录和模拟安装顺序。|
+|GPU 路径|移除上述变量后运行 `python -m pytest -q tests/test_filter.py tests/test_precision.py tests/test_desktop_tools.py tests/test_surfel_match.py`|30 项通过，含前述 8 项，两个数量有重叠。|
+|电脑取景|`python -m tests.pc_stream`，NumPy 和 CPU 过滤|真实 FFmpeg 回环接收合成 320 × 240 H.264 流，模拟深度，8 帧、76,877 点。等待发布时释放端口、暂停、继续、停止和 PLY 通过。桌面 USB 使用模拟设备，桌面接收按钮使用模拟监听。实际拉流验证见 3.6。|
+|显卡和手机链路|`python scripts/desktop_tools.py inspect`、同脚本 `gpu`、`python -m tests.kotlin_loop`、`python -m tests.android_samples` 以及加 `--cuda`|RTX 2080 合成帧 GPU 降噪、复扫、排序和原生融合通过。隔离双通道通过。CPU 与 CUDA 样例分别创建 47,350 和 19,972 点，均完成两视角和 PLY 检查。沿用 Android 3.5.1-debug。|
+|单摄回放|`python -m tests.vision_replay builds/vision-xyz.tgz --frames 24 --stride 2 --cpu --depth-score --render-every 6`|TUM fr1/xyz、CPU FP32。12 个位置的轨迹 RMSE 5.82 cm，3 个评分帧的光轴深度绝对误差中位数再取中位数 63.54 cm。短片段不能衡量长时漂移。模拟压暗的单独结果见 3.6。|
+
+```powershell
+python -m pytest -q tests/test_desktop_tools.py tests/test_desktop_service.py tests/test_pc_input.py tests/test_system.py tests/test_vision.py tests/test_dual.py tests/test_surface.py tests/test_live.py tests/test_filter.py tests/test_precision.py
+```
+
+**未验证**　本轮没有连接手机和实体 USB 设备，未验证手机前摄并发、小窗方向、真实 IMU 时序、实拍拼接、实物测距及跨机推流。未在干净系统重装整套 CUDA 组件或运行长时间游戏并发压力测试。
+
+# Windows 3.6 和 Android 3.5.1 · 2026-12-19
+
+保留原服务与安装入口。使用独立进程、临时目录或随机回环端口，低优先级单核执行。以下采集结果只用于功能验证。
+
+|范围|复现方法|结果|
+|---|---|---|
+|输入管理与场景隔离|`python -m pytest -q tests/test_pc_input.py tests/test_desktop_service.py tests/test_system.py tests/test_dual.py tests/test_vision.py`，设 `RGSCAN_CPU_FILTER=1`|35 项通过。覆盖本机来源限制、拒绝错误地址与过期操作、手机与电脑互斥、确认清图和暂停取景。|
+|参考实现|另设 `RGSCAN_NUMPY=1`，运行上行的 test_pc_input、test_vision、test_dual|16 项通过。测试与前一行有重叠。|
+|RTMP 接收|`python -m tests.pc_stream`，FFmpeg 生成 320 × 240 的 H.264/FLV，使用模拟平面深度|等待推流期间停止并立刻复用端口成功。接收后建图 8 帧，76,863 点，暂停、恢复、停止及 PLY 导出通过。|
+|RTMP 拉取|独立 MediaMTX v1.22.1 仅在回环地址监听，开放 live/scan。执行 `python -m tests.pc_stream --relay-port <端口>`|先推送合成流，等待首个关键帧后拉取，8 帧，77,996 点。暂停、恢复、停止及 PLY 导出通过。首次测试抢在发布端就绪前拉取失败，等待发布进度后复测通过。|
+|桌面与网页|`pwsh -NoProfile -File scripts/build_desktop.ps1`、`python -m tests.desktop_smoke`、`python -m tests.pc_preview`|WPF 编译和隔离启停通过。Edge 验证本机入口、模拟场景清除、模拟 USB 预览、非法 URL、暂停和继续、保留模型、取消和确认清图，检查 1000 × 680 与 390 × 844 布局。|
+|Android|`pwsh -NoProfile -File android/build.ps1 -Offline -Lint` 和 `python -m tests.kotlin_loop`|3.5.1-debug（15），83 项 JVM 测试通过。Lint 0 错误、10 警告，验签、对齐与双通道回环通过。|
+|RGS3 样例|`python -m tests.android_samples` 和同一命令加 `--cuda`|CPU 47,350 点，RTX 2080 CUDA 19,972 点，均通过两视角与 PLY 检查。点数不能代表几何精度。|
+|解压验证|`python scripts/package.py --desktop --versioned`，解压至临时目录，使用已安装依赖执行 `python -m tests.distribution --isolated` 和 `python -m tests.pc_preview`|扫描安装与诊断二维码、下载 APK、配对、重新加载和输入面板均通过。比对 ZIP、独立及二维码 APK 的 SHA-256。未覆盖现用二维码文件。|
+
+### 短回放与限制
+
+- TUM fr1/xyz 单摄回放运行 `python -m tests.vision_replay builds/vision-xyz.tgz --frames 24 --stride 2 --cpu --depth-score --render-every 6`。Depth Anything V2 FP32，12 个位置的轨迹 RMSE 为 5.82 cm，3 个评分帧的光轴深度绝对误差中位数再取中位数为 63.54 cm。更短的 6 帧预检未达到轨迹评分所需数量。
+- **模拟压暗**在相同命令后加 `--dim`。12 个位置的轨迹 RMSE 为 3.79 cm，3 帧的光轴深度误差按同一统计方法为 43.10 cm。样本很短，不能据此推断暗光效果或实物测距精度。
+- **真机**未连接 Android 设备，Windows 未枚举到 USB 视频设备。没有验证前后摄实际并发、小窗方向、传感器同步、实拍拼接及 USB 硬件取景。RTMP 已验证本机传输，未测试外部 OBS 设备、跨机防火墙或公网。未做完整安装环境首次下载、长时间压力测试与游戏并行帧率对比。
+
+此前 3.5 的合成双摄与长序列成绩见下文。
+
+# LiveScan 3.5 · 2026-12-19
+
+## 前后双摄与倾角校正
+
+本轮使用隔离进程、合成帧和公开单摄回放。未连接 Android 真机。所有深度、轨迹和压暗数据只对应下表列出的输入。
+
+|输入|条件与命令|测得结果|
+|---|---|---|
+|合成双摄转身| `python -m tests.dual_turn`，2 m 圆柱面，给定正确的光轴深度，独立焦距 215 / 226 px，相对角 179.3°，偏移 (38, 7, 11) mm，前摄晚 8 ms。无初始地图或位姿输入|82 对图像中 52 帧标定、3 帧未接纳前摄、27 帧前摄融合，9 个配对视角存入纹理缓存。已接纳的前摄光心误差中位数 3.92 mm、角度误差中位数 0.13°。所有地图点到圆柱的径向误差中位数 0.41 mm、P95 1.02 mm。初版曾将转动误判为平移，加入短时视线旋转复核后通过。该合成输入不能衡量网络测距或手机实拍水平。|
+|合成错位、失跟和惯性| `python -m pytest -q tests/test_dual.py tests/test_surfel_match.py tests/test_surface.py`，另有已知反向历史关键帧及 2 m 平面注入|15 项通过。覆盖错误绑定、20 ms 边界、失跟不裁剪、前摄错移 35 px 拒融、倾角限幅、重叠面抑制，以及纹理配对保持相对位置和后摄跟随。|
+|TUM fr1/xyz 单后摄|见下方命令。RTX 2080，CUDA FP16，均衡，399 帧，无 IMU 和前摄|在线轨迹 398 个评分位置 RMSE 5.82 cm。57 个入选视角轨迹 RMSE 4.39 → 4.24 cm，608 个重访对 RMSE 4.84 → 4.32 cm。100 帧光轴深度绝对误差的帧中位数再取中位数为 29.93 cm。精修 13.01 秒，373872 个三角面。|
+|模拟压暗|同一公开序列前 90 帧，`--dim`|在线轨迹 RMSE 6.43 cm，23 个评分帧光轴深度绝对误差的帧中位数再取中位数为 37.62 cm。未使用暗光实拍。|
+|合成纹理环绕| `python -m tests.surface_orbit`，已知盒面深度并人为施加漂移|49 个视角，校正后首尾位置差约 0.17 mm，顶点到最近盒面平面距离中位数 7.83 mm、P95 16.26 mm。|
+
+~~~powershell
+python -m tests.vision_replay builds/vision-xyz.tgz --frames 800 --stride 2 --surface --render-every 6 --depth-score --output builds/desk35
+python -m tests.vision_replay builds/vision-xyz.tgz --frames 90 --dim --depth-score --render-every 6
+~~~
+
+## 兼容与交付
+
+- `python -m pytest -q` 184 项通过。另行设置 `RGSCAN_NUMPY=1` 后同命令 160 项通过，24 项专项跳过。包括 test_vision、test_filter、test_sides、test_live、test_revisit、test_loop、test_metric_depth 和 test_learned。未变更原生 DLL。
+- `pwsh -NoProfile -File android/build.ps1 -Offline -Lint` 构建 3.5-debug（14），79 项 JVM 测试通过。签名、对齐、入口与版本检查通过。Lint 无错误，10 条警告，涉及屏幕方向、备份、无障碍、自定义视图与本地化。
+- `python -m tests.kotlin_loop`、`python -m tests.android_samples`、`python -m tests.android_samples --cuda` 均通过。Kotlin 在隔离连接上发送两路合成图及加速度。相同方向图像不满足外参条件，保持前摄零入图。样例 CPU 与 CUDA 两视角预览及 PLY 通过。
+- `pwsh -NoProfile -File scripts/build_desktop.ps1`、`python -m tests.desktop_smoke` 与 `python -m tests.preview` 通过。桌面验证使用临时目录与独立端口。分发使用隔离副本运行 `python scripts/publish_apk.py` 和 `python scripts/package.py --desktop`，避免替换原服务提供的 APK。
+- 为降低游戏期间的负载，本轮未再运行 `python -m tests.quality`、`python -m tests.dense --preset ultra`、长时压力测试、`python -m tests.surface_preview`、`python -m tests.distribution --isolated`。未做解压后首次下载模型、实机 Camera2 并发、前摄方向、双摄时钟、IMU 动态精度、发热、真机重影、真实物体测距或 Keystore 验证。
+
+# LiveScan 3.4 Windows · 2026-12-19
+
+## 采集结束后的纹理重建
+
+参考 [VIGS-SLAM 项目](https://vigs-slam.github.io/)、[代码与依赖](https://github.com/cvg/VIGS-SLAM)和[论文第 3、6 节](https://arxiv.org/html/2512.02293v2)的关键帧图、闭环及最终优化思路。论文演示用手机采集 RGB 和 IMU，电脑 RTX 5090 计算。本项目独立实现纯视觉方案，保留 RGS3、首帧重力和原高斯预览。无连续 IMU、DROID 网络或可微高斯训练。
+
+保留最多 128 个有效视角，按移动、旋转和覆盖筛选。RootSIFT 检索旧视角，双向 PnP、光流或多对时间相近的独立重访证据复核。相邻图像使用光流匹配、局部位姿与射线深度优化。固定首个视角，鲁棒迭代求解 SE(3) 位姿图后重新构建独立表面，原 PLY 不变。均衡、高清、精细最多取 64、81、100 张用于表面融合。高清和精细使用 GPU 对至多 4 个参考视角做 13 或 21 个候选深度的颜色与深度核对，缺少两份支持或视差时保留先验。GPU 在观测附近累积有符号差值，至少两视角有效才提取表面。Surface Nets 输出三角面，按法线、深度和清晰程度选取照片，遮罩未用纹理。网格步长受显存、场景范围和三角面预算限制。单目估计不会触发射线清除。
+
+## 隔离公开回放
+
+Windows RTX 2080 8 GB，CUDA FP16 Metric3D、XFeat、原生融合、正常累积。每六帧查看双视角。以下数值只比较同一次扫描缓存的同一批视角，参考轨迹在重建结束后评分，仅做刚体对齐。相隔超过 5 秒且参考位置相距不足 22 厘米的视角对用于重访相对位移 RMSE。首尾误差是估计位移与参考位移之差的长度，序列首尾未必同位。精修时间从结束采集算到网格生成，不含文件下载。采集部分沿用 3.3。
+
+|TUM 公开输入|视角 / 重访对|轨迹 RMSE cm|重访 RMSE cm|首尾误差 cm|精修秒|三角面|
+|---|---:|---:|---:|---:|---:|---:|
+|fr1/xyz 均衡 399 帧|57 / 608|4.39 → 4.24|4.84 → 4.32|7.30 → 6.83|12.32|373872|
+|fr1/xyz 高清 399 帧|60 / 650|6.69 → 5.25|7.63 → 4.78|12.82 → 6.51|15.84|823655|
+|fr1/room 均衡 681 帧|128 / 135|59.19 → 47.35|50.34 → 23.16|64.92 → 71.66|23.09|279024|
+|fr1/xyz 精细前 90 帧|11 / 1|4.12 → 4.16|4.31 → 4.12|4.31 → 4.12|4.05|489315|
+
+**局限**　长房间首尾误差变大，54 帧暂停定位，观察到较多破洞和错层。桌面模型可辨认键盘、纸张及显示器，边缘仍有接缝。档位改变视角选取与采集路径，不能横比为精度保证。精细短测试只有一对重访。fr1/xyz 的在线估计深度每隔四帧对照光轴真值，均衡和高清分别 100 个样本帧，帧内绝对误差中位数的中位数为 29.93 cm、32.05 cm。精细短测试 23 帧为 33.74 cm。这些是采集时深度误差，未测最终网格绝对尺寸。3.4 未复测模拟压暗。未接入小米 14 真机。
+
+在项目虚拟环境内执行以下命令，模型、公开回放输入、导出的网格和图片均留在分发包外。
+
+~~~powershell
+python -m tests.vision_replay builds/vision-xyz.tgz --frames 800 --stride 2 --surface --render-every 6 --depth-score --output builds/desk34f
+python -m tests.vision_replay builds/vision-xyz.tgz --frames 800 --stride 2 --surface --render-every 6 --depth-score --preset high --output builds/high34
+python -m tests.vision_replay builds/vision-room-rgb.tar --frames 681 --surface --render-every 6 --output builds/room34f
+python -m tests.vision_replay builds/vision-xyz.tgz --frames 180 --stride 2 --surface --render-every 6 --depth-score --preset ultra --output builds/ultra34
+~~~
+
+## 模拟与回归
+
+- `python -m tests.surface_orbit` 用 49 个合成视角绕纹理盒一圈，提供已知深度，注入约 15.80 cm 和 5° 漂移。高清图优化后首尾位置差 0.17 mm，旋转差在当前数值精度内为零。95224 个三角面，顶点到最近盒面所在平面的距离中位数 7.83 mm，P95 为 16.26 mm，6.28 秒。首尾有相同图像，此测试只验证闭环及网格代码，不能推断手机测距水平。
+- `python -m pytest -q` 177 通过，`RGSCAN_NUMPY=1` 153 通过、24 项专项跳过。NumPy 开关影响高斯融合路径，纹理阶段仍需 OpenGL 4.3。第一次回归发现开始命令额外发送空白画面，修复后两条路径均复跑通过。
+- `python -m tests.surface_preview` 使用隔离 Edge、合成平移平面和模拟查看端，GLB 下载、正反面 JPEG、重置通过。Khronos glTF Validator 2.0.0-dev.3.10 本机读取高清及精细 GLB，零错误、零警告，精细有一条非二次幂贴图尺寸提示。
+- `python -m tests.kotlin_loop`、`python -m tests.android_samples` 及 `--cuda`、`python -m tests.preview`、`python -m tests.distribution --isolated`、`python -m tests.desktop_smoke` 均在隔离服务通过。WPF 覆盖构建、启停、质量、模拟图与预览，GLB 另由浏览器验证。未手动操作 WPF 保存对话框。
+- `node --check frontend/app.js`、`python -m ruff check backend tests`、`git diff --check` 通过。未改安卓与原生 DLL。
+
 # LiveScan 3.3 Windows · 2026-12-19
 
 RTX 2080 8 GB，Windows 本机，隔离服务。3.3 加入可选 [Metric3D V2 Small](https://github.com/YvanYin/Metric3D) CUDA FP16，按实际 JPEG 焦距进行尺度校准。权重来自 [ONNX Community](https://huggingface.co/onnx-community/metric3d-vit-small/tree/ee63b95d92d2f629b3e019e88f57eea7c1e97d4b/onnx)，SHA256 4afcc0893dbb3c0c63e270f8bb24bfa63ccf2dc68ab9c0c3601fdae4f0aafd9b。参考 [LoopSplat](https://arxiv.org/abs/2408.10154) 的子图校正和 [Splat-SLAM](https://github.com/google-research/Splat-SLAM) 的旧视角验证。只在几何匹配支持时校正近期子图。更大的重定位可改正活跃位置，历史地图仍可能保留变形。

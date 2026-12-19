@@ -157,3 +157,32 @@ aside{padding:20px 23px}
  #live{column-gap:8px}
  #liveMode{gap:4px}
 }
+
+#surfacePanel{margin:12px 0;padding:12px 14px;background:#152832;border:1px solid #2b4b52;border-radius:12px}
+#surfaceTitle{font-size:14px;color:var(--mint)}
+#surfaceHint{display:block;margin-top:4px;line-height:1.55;font-size:12px}
+#saveMesh{width:100%;margin-top:10px;background:var(--mint);color:#062a25;font-weight:600}
+
+#pcDialog{width:min(690px,95vw);max-width:none;max-height:94dvh;overflow:auto;padding:22px 24px}
+#pcDialog b{font-size:18px}
+#pcModes,#pcActions,.pcRow{display:flex;gap:8px;align-items:center}
+#pcModes{margin:17px 0 20px;background:#0d1823;padding:4px;border-radius:10px}
+#pcModes button{flex:1;background:none;border:1px solid transparent;color:#b8c9d7;font-size:14px;padding:9px 4px}
+#pcModes button[aria-pressed=true]{background:#164446;color:#8bf6df;border-color:#296b68;font-weight:600;opacity:1}
+#pcBody{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px}
+#pcDialog label{display:block;font-size:13px;color:#c8dae7;min-width:0;flex:1}
+#pcDialog select,#pcDialog input,#pcAddress{display:block;width:100%;min-width:0;box-sizing:border-box;border-radius:7px;padding:9px 10px;color:#ecf3fb;background:#0b1520;border:1px solid #374e60;font:inherit;font-size:14px;margin:6px 0 0}
+#pcDialog input:focus,#pcDialog select:focus{outline:2px solid var(--mint)}
+#pcDevice{flex:1}#pcRefresh{margin-top:6px}#pcListen label:first-child{flex:2}
+#pcDialog p{margin:9px 0 12px;font-size:13px;line-height:1.55;color:#aac0d3}
+#pcDialog strong,#pcPhase,#pcAddress{color:var(--mint)}
+#pcAddress{font:13px Consolas,monospace;user-select:all;overflow-wrap:anywhere}
+#pcCamera{display:grid;place-items:center;aspect-ratio:16/10;background:#080e15;color:#91aabd;border-radius:10px;overflow:hidden;font-size:14px}
+#pcPicture{width:100%;height:100%;object-fit:contain;min-height:0}
+#pcPhase{margin:10px 0 3px;font-weight:600}#pcMetrics{color:#b1c5d6}
+#pcNote{font-size:14px;line-height:1.5;color:#ffd1a1}
+#pcActions{margin-top:13px;padding-top:14px;border-top:1px solid #344757;justify-content:flex-end}
+#pcStart{background:var(--mint);color:#062a25;font-weight:700}
+#pcClear,#pcStop{color:#ffc4b9;border-color:#8e5450}#pcClear{margin-right:auto}
+#pcButton[data-active=true]{color:var(--mint);border-color:#41bda6}
+@media(max-width:610px){#pcBody{grid-template-columns:1fr;gap:8px}#pcDialog{padding:16px}#pcDialog button{font-size:12px}#pcCamera{max-height:160px;margin:auto}header:has(#pcButton:not([hidden])) #status{display:none}}

@@ -84,9 +84,12 @@ fun main(args: Array<String>) {
             val t = System.nanoTime()
             val frame = Capture(t,256,192,k)
             if (i == 1) check(link.wantsGravity())
-            link.send(link.ticket()!!,frame,jpg,floatArrayOf(0f,-1f,0f))
+            check(link.wantsPair() && link.wantsImu())
+            link.send(link.ticket()!!,frame,jpg,floatArrayOf(0f,-1f,0f),
+                7L,Encoded(frame,jpg),Acceleration(t,Up(0f,-9.81f,0f)))
             until { link.ticket()!=null }
         }
+        until { link.captureText(true).contains("标定中") && link.captureText(true).contains("IMU 校正") }
         link.command("pause")
         until { (link.liveReach() ?: 0.0) in 1.75..3.0 }
         check(link.setQuality("ultra"))

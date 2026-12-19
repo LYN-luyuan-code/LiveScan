@@ -12,7 +12,8 @@ namespace LiveScan.Desktop;
 
 public partial class MainWindow : Window
 {
-    private readonly ServiceClient service;
+    private ServiceClient service;
+    private readonly string project;
     private readonly CancellationTokenSource lifetime = new();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(1250) };
     private readonly Queue<double> history = new();
@@ -32,9 +33,11 @@ public partial class MainWindow : Window
 
     internal MainWindow(string root, int port)
     {
-        InitializeComponent();
+        project = root;
         service = new(root, port);
-        AiOption.IsChecked = service.HasModel;
+        InitializeComponent();
+        InitWorkspace(port);
+        AiOption.IsChecked = false;
         CloudArt.Source = Artwork.Draw();
         double w = SystemParameters.WorkArea.Width - 24, h = SystemParameters.WorkArea.Height - 20;
         double scale = Math.Min(1, Math.Min((w - 16) / (MinWidth - 16), (h - 40) / (MinHeight - 40)));
@@ -52,11 +55,12 @@ public partial class MainWindow : Window
 
     private void SidebarSize(object sender, SizeChangedEventArgs e)
     {
-        bool small = e.NewSize.Height < 564;
-        ServiceCard.Padding = PhoneCard.Padding = new Thickness(20, small ? 9 : 16, 20, small ? 9 : 16);
-        DataCard.Padding = new Thickness(20, small ? 8 : 14, 20, small ? 8 : 14);
-        ModeRow.Margin = small ? new Thickness(0, 9, 0, 8) : new Thickness(0, 16, 0, 14);
-        PairButton.Margin = PairRow.Margin = new Thickness(0, small ? 5 : 12, 0, 0);
+        bool small = e.NewSize.Height < 550;
+        if (!expandedLogs) LogHeight.Height = new GridLength(small ? 191 : 224);
+        ServiceCard.Padding = PhoneCard.Padding = new Thickness(20, small ? 6 : 13, 20, small ? 6 : 13);
+        DataCard.Padding = new Thickness(20, small ? 5 : 11, 20, small ? 5 : 11);
+        ModeRow.Margin = small ? new Thickness(0, 6, 0, 5) : new Thickness(0, 16, 0, 14);
+        PairButton.Margin = PairRow.Margin = new Thickness(0, small ? 4 : 12, 0, 0);
     }
 
     private static Brush Paint(string hex)
@@ -77,6 +81,8 @@ public partial class MainWindow : Window
     private void WindowClosed(object? sender, EventArgs e)
     {
         timer.Stop();
+        pictureTimer.Stop();
+        recording?.Cancel();
         lifetime.Cancel();
         watched?.Dispose();
         preview?.Dispose();
@@ -87,6 +93,11 @@ public partial class MainWindow : Window
     private async void TimerTick(object? sender, EventArgs e)
     {
         if (DateTime.UtcNow >= revealedUntil && Reveal.Content as string == "隐藏") Mask();
+        if (installing)
+        {
+            ShowInstallProgress();
+            return;
+        }
         await RefreshAsync(false);
     }
 
@@ -100,7 +111,7 @@ public partial class MainWindow : Window
 
     internal async Task RefreshAsync(bool force)
     {
-        if (lifetime.IsCancellationRequested || changing || !serial.Wait(0)) return;
+        if (lifetime.IsCancellationRequested || changing || installing || !serial.Wait(0)) return;
         try
         {
             var token = lifetime.Token;
@@ -123,7 +134,8 @@ public partial class MainWindow : Window
             if (host?.Kind == "owned" && Watching())
             {
                 var snapshot = await service.Read(host, token);
-                phone ??= await service.Desktop(token);
+                if (phone == null || section == InspectTab) phone = await service.Desktop(token);
+                Observe(snapshot);
                 status = snapshot;
                 startingUntil = default;
                 Online(snapshot);
@@ -138,6 +150,7 @@ public partial class MainWindow : Window
                     Notify("启动未完成，请检查依赖或关闭 CUDA 深度加速后重试。", true);
                 }
                 Offline(kind, host?.Message ?? "正在核实服务状态");
+                ObserveOffline(kind);
             }
         }
         catch (Exception ex)
@@ -148,7 +161,12 @@ public partial class MainWindow : Window
             Offline("error", ex is InvalidOperationException && ex.Message.StartsWith("首次使用", StringComparison.Ordinal)
                 ? ex.Message : "暂时无法读取服务状态，将自动重试。");
         }
-        finally { serial.Release(); }
+        finally
+        {
+            ReadServiceEvents();
+            UpdateWorkspace();
+            serial.Release();
+        }
     }
 
     private void ForgetInstance()
@@ -157,6 +175,12 @@ public partial class MainWindow : Window
         watched = null;
         status = null;
         phone = null;
+        recording?.Cancel();
+        devices = null;
+        CaptureImage.Source = null;
+        lastMap = null;
+        lastObserved = null;
+        lastHost = "";
         history.Clear();
         service.Forget();
         Mask();
@@ -170,6 +194,7 @@ public partial class MainWindow : Window
         StatusDot.Fill = StatusText.Foreground = warning ? Paint("#A35120") : online ? Green : Muted;
         Indicator.Background = warning ? Paint("#FFF0D8") : online ? Active : Neutral;
         WebButton.IsEnabled = online;
+        InputButton.IsEnabled = !changing;
         StartButton.Visibility = ShowIf(!online);
         StopButton.Visibility = RestartButton.Visibility = ShowIf(online);
         StopButton.IsEnabled = RestartButton.IsEnabled = online && !changing && !exporting && !settingQuality;
@@ -190,10 +215,11 @@ public partial class MainWindow : Window
         bool offline = kind == "offline";
         State(offline ? "已停止" : starting ? "启动中" : "需要检查", false, !offline && !starting);
         AiOption.IsEnabled = offline && !changing && service.HasModel;
-        StartButton.IsEnabled = offline && !changing;
-        StartButton.Content = starting ? "启动中…" : "启动服务";
-        CoverTitle.Text = offline ? "服务尚未启动" : starting ? "正在启动服务" : "服务暂不可用";
-        CoverText.Text = offline ? "点击右侧「启动服务」后，即可连接手机" :
+        StartButton.IsEnabled = offline && !changing && !toolBusy;
+        if (kind == "setup") StartButton.IsEnabled = !toolBusy;
+        StartButton.Content = kind == "setup" ? "安装运行环境" : starting ? "启动中…" : "启动服务";
+        CoverTitle.Text = kind == "setup" ? "准备运行环境" : offline ? "服务尚未启动" : starting ? "正在启动服务" : "服务暂不可用";
+        CoverText.Text = kind == "setup" ? "点击「环境」安装依赖和视觉模型" : offline ? "点击右侧「启动服务」后，即可连接手机" :
             starting ? "正在初始化渲染设备，请稍候" : "请检查窗口下方的运行提示";
         ScanBadge.Text = "等待服务";
         PhoneState.Text = "未连接";
@@ -206,7 +232,7 @@ public partial class MainWindow : Window
         Trend.Points = new PointCollection();
         ((ScaleTransform)Usage.RenderTransform).ScaleX = 0;
         if (DateTime.UtcNow > noteUntil)
-            Footer.Text = offline && !service.HasModel ? "请先运行 Start.cmd 下载相机深度模型。" : message;
+            Footer.Text = offline && !service.HasModel ? "请在「环境」页安装深度模型后启动服务。" : message;
     }
 
     private void Online(Snapshot s)
@@ -218,8 +244,12 @@ public partial class MainWindow : Window
             "scanning" when s.Fps == 0 => "等待新帧",
             "scanning" => "扫描中", "stopped" => "已停止扫描", "paused" => "已暂停", _ => "待机"
         };
+        if (s.SurfaceState == "ready") ScanBadge.Text = "纹理已就绪";
+        if (s.SurfaceState == "refining") ScanBadge.Text = "精修中";
+        if (!exporting) ExportCaption.Text = s.SurfaceState == "ready" ? "导出模型" : "导出 PLY";
         PhoneState.Foreground = s.Scanner ? Green : Muted;
-        PhoneState.Text = s.Scanner ? "上传在线" : "未连接";
+        PhoneState.Text = s.FromPc ? (s.Source == "usb" ? "USB 输入" : "RTMP 输入") :
+            s.Scanner ? "上传在线" : "未连接";
         Address.ToolTip = Address.Text = phone?.Address ?? "仅本机";
         if (revealedUntil <= DateTime.UtcNow) Mask();
         PointCount.Text = s.MapPoints.ToString("N0");
@@ -238,9 +268,11 @@ public partial class MainWindow : Window
         Depth.Text = s.Mode switch { "vision" => "单目估计", "raw" => "Raw Depth", "depth" => "Depth API",
             "hybrid" => "Raw + 平滑", "rgb" => "仅 RGB", _ => "等待深度" };
         Merged.Text = $"{s.Integrated:N0} / {s.Frames:N0}";
-        CoverTitle.Text = s.MapPoints > 0 ? "模型已就绪" : s.Scanner ? "手机已连接" : "等待手机连接";
+        CoverTitle.Text = s.MapPoints > 0 ? "模型已就绪" : s.FromPc ? "等待输入画面" :
+            s.Scanner ? "手机已连接" : "等待采集";
         CoverText.Text = s.Points > 0 ? "独立查看模型，手机端保持原有视角" :
-            s.MapPoints > 0 ? "当前选区没有点，请在工作台切换到全图" :
+            s.MapPoints > 0 ? "当前选区没有点，请在「建图」切换到全图" :
+            s.FromPc ? "打开 USB / RTMP 输入，检查取景和采集状态" :
             s.Scanner ? "在手机上开始扫描，缓慢移动以获取深度" :
             phone?.Address == null ? "服务仅在本机运行" : "手机和电脑连接同一局域网后，输入右侧地址与配对码";
         history.Enqueue(s.Fps);
@@ -252,13 +284,24 @@ public partial class MainWindow : Window
         Trend.Points = new PointCollection(history.Select(fps => new Point(1 + spacing * column++, 16 - 15 * fps / ceiling)));
         UpdateNote();
         if (DateTime.UtcNow > noteUntil)
-            Footer.Text = !string.IsNullOrWhiteSpace(s.Reason) ? s.Reason switch {
+            Footer.Text = s.SurfaceState == "ready" ? $"纹理模型已生成，共 {s.SurfaceTriangles:N0} 个面，耗时 {s.SurfaceSeconds:0.0} 秒。请在继续扫描前导出 GLB。" :
+                s.SurfaceState == "refining" ? $"正在校正 {s.SurfaceViews} 个视角并生成纹理模型，请稍候。" :
+                s.SurfaceState == "failed" ? "纹理重建失败，原高斯模型仍可导出。" :
+                s.SurfaceState == "insufficient" ? "视角不足。请继续沿物体侧面缓慢移动采集。" :
+                !string.IsNullOrWhiteSpace(s.Reason) ? s.Reason switch {
                     "dark" => "光线过暗，请打开手机补光灯。",
                     "texture" => "纹理不足，请对准有细节的物体。",
                     "motion" => "移动过快，请放慢速度。",
                     "lost" => "暂未定位，请缓慢移回已扫描的区域。",
                     _ => s.Reason } :
-                s.Mode == "vision" ? (s.LevelSource == "gravity" ? "已使用重力校平，距离与尺寸均为估计值。" : "使用普通相机定位，距离与尺寸均为估计值。") :
+                s.Mode == "vision" ? (s.FrontState switch {
+                    "calibrating" => "双摄标定中，请缓慢转身，让前摄看到后摄扫过的区域。",
+                    "sync" => "等待前后摄同步，当前只使用后摄。",
+                    "hold" => "前摄待定位，请让前摄重新对准已扫区域。",
+                    "fused" => $"前后双摄已融合，前摄累计 {s.FrontFrames:N0} 帧。尺寸为估计值。",
+                    _ => s.LevelSource is "gravity" or "accel" ? "已校平，距离与尺寸均为估计值。" : "使用普通相机定位，距离与尺寸均为估计值。"
+                }) + (s.ImuState == "active" ? " IMU 倾角校正中。" : "") :
+                s.FromPc && s.State == "scanning" && s.Fps == 0 ? "等待视频画面，请在 USB / RTMP 输入面板查看状态。" :
                 s.State == "scanning" && s.Fps == 0 ? "暂未收到新帧。请检查手机是否在前台、追踪是否正常。" :
                 s.State == "scanning" && s.Mode == "rgb" ? "仅收到彩色画面，正在等待手机提供同步深度。" :
                 "关闭控制台后，服务和手机扫描会继续运行。";
@@ -266,6 +309,7 @@ public partial class MainWindow : Window
 
     private void Notify(string text, bool persist = false)
     {
+        Log("控制台", text, persist ? 1 : 0);
         Footer.Text = text;
         noteUntil = DateTime.UtcNow.AddSeconds(persist ? 15 : 5);
     }

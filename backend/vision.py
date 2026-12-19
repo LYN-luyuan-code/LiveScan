@@ -208,6 +208,36 @@ def unproject(points, z, k):
     )
 
 
+def rotation_only(key, gray, k, guess):
+    """Check a short turn against raw image rays to avoid spurious baseline drift."""
+    pairs = flow(key, gray, k, guess)
+    if pairs is None or len(pairs[0]) < 100:
+        return None
+    old, pixels = pairs[:2]
+    if np.any(np.ptp(pixels, axis=0) < np.array(gray.shape[::-1]) * 0.6):
+        return None
+    xyz = unproject(old, sample(key.depth, old), key.k)
+    rays = xyz / np.maximum(0.001, np.linalg.norm(xyz, axis=1, keepdims=True))
+    measured = unproject(pixels, np.ones(len(pixels), "f"), k)
+    measured /= np.linalg.norm(measured, axis=1, keepdims=True)
+    keep = xyz[:, 2] > 0.2
+    for _ in range(2):
+        u, _, vt = np.linalg.svd(measured[keep].T @ rays[keep])
+        turn = u @ vt
+        if np.linalg.det(turn) < 0:
+            return None
+        q = xyz @ turn.T
+        error = np.linalg.norm(
+            q[:, :2] / np.maximum(q[:, 2:], 0.1) * k[:2] + k[2:] - pixels, axis=1
+        )
+        keep = (error < 0.7) & (q[:, 2] > 0.2)
+        if keep.mean() < 0.82:
+            return None
+    if np.median(error) > 0.32 or not 1.2 < rotation_angle(turn) < 12:
+        return None
+    return turn, np.zeros(3, "f"), pixels[keep], q[keep]
+
+
 def camera_pose(key, result):
     R, t = result[:2]
     rotation = key.rotation @ AXES @ R.T @ AXES
@@ -492,6 +522,7 @@ class VisionTracker(Tracker):
         self.prior_pose = None
         self.bridge = None
         self.level_source = "camera"
+        self.inertial_up = None
         self.quality = quality
         self.raster_edge = RASTER_EDGES[quality]
         self.clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
@@ -504,10 +535,17 @@ class VisionTracker(Tracker):
         self.last_correction = self.group
         self.loop_events = self.loop_merged_total = 0
         self.status.update(
-            loop_moved=0, loop_merged=0, loop_events=0, loop_merged_total=0
+            loop_moved=0,
+            loop_merged=0,
+            loop_events=0,
+            loop_merged_total=0,
+            front_state="off",
+            front_samples=0,
+            front_frames=0,
+            front_skew_ms=None,
         )
 
-    def align(self, f, *, live=False):
+    def align(self, f, *, live=False, dual=False):
         if f.time <= self.last_time:
             raise ValueError("stale RGB image")
         self.last_time = f.time
@@ -532,6 +570,8 @@ class VisionTracker(Tracker):
             "depth_scale": 1.0,
             "depth_checks": 0,
             "level_source": self.level_source,
+            "imu_state": "hold" if f.acceleration is not None else "off",
+            "imu_correction_deg": 0.0,
             "feature_engine": "xfeat" if self.neural else "orb",
             "coview_matches": 0,
             "revisit_matches": 0,
@@ -566,7 +606,7 @@ class VisionTracker(Tracker):
             else None
         )
         try:
-            return self._solve(f, gray, rgb, future)
+            return self._solve(f, gray, rgb, future, dual)
         except cv2.error:
             return self._hold("lost")
         finally:
@@ -815,7 +855,40 @@ class VisionTracker(Tracker):
                 return key, alt
         return ref, result
 
-    def _solve(self, f, gray, rgb, future):
+    def correct_tilt(self, f, rotation, first):
+        """Bounded roll/pitch prior on a verified pose. Never translate or rebase a map."""
+        up = f.gravity_up if first else None
+        accel = f.acceleration
+        if accel is not None:
+            norm = np.linalg.norm(accel)
+            if 9.35 <= norm <= 10.25:
+                accel = accel / norm
+            else:
+                accel = None
+        if up is not None or (first and accel is not None):
+            rotation = initial_rotation(up if up is not None else accel)
+            self.level_source = "gravity" if up is not None else "accel"
+            self.status["level_source"] = self.level_source
+            self.inertial_up = np.array([0, 1, 0], "f")
+        if accel is None:
+            return rotation
+        observed = rotation @ AXES @ accel
+        if self.inertial_up is None:
+            # Late sensor availability establishes a reference in the original map.
+            self.inertial_up = observed
+        axis = np.cross(observed, self.inertial_up)
+        sine = np.linalg.norm(axis)
+        angle = np.arctan2(sine, np.dot(observed, self.inertial_up))
+        if angle > np.radians(7):
+            return rotation
+        self.status["imu_state"] = "active"
+        if first or sine < 1e-5:
+            return rotation
+        step = min(0.12 * angle, np.radians(0.25))
+        self.status["imu_correction_deg"] = round(float(np.degrees(step)), 4)
+        return cv2.Rodrigues((axis * (step / sine)).astype("f"))[0] @ rotation
+
+    def _solve(self, f, gray, rgb, future, dual=False):
         h, w = gray.shape
         k = f.kr
         if max(h, w) > 512:
@@ -927,6 +1000,18 @@ class VisionTracker(Tracker):
                     break
             if result is None:
                 return self._hold("lost")
+            if (
+                dual
+                and not self.reacquired
+                and self.recent is not None
+                and not changed
+                and not self.status["revisit_matches"]
+                and self.loop_candidate is None
+            ):
+                turn = rotation_only(self.recent, gray, k, self.predict_pose(f.time))
+                if turn is not None:
+                    ref, result = self.recent, turn
+                    renew = rotation_angle(self.keys[-1].rotation.T @ ref.rotation) > 10
             R, t, uv, landmarks = result
             self.status["matches"] = len(uv)
             rotation = ref.rotation @ AXES @ R.T @ AXES
@@ -986,10 +1071,7 @@ class VisionTracker(Tracker):
             valid &= support
         if valid.sum() < 150:
             return self._hold("lost")
-        if ref is None and f.gravity_up is not None:
-            rotation = initial_rotation(f.gravity_up)
-            self.level_source = "gravity"
-            self.status["level_source"] = self.level_source
+        rotation = self.correct_tilt(f, rotation, ref is None)
         dense = cv2.resize(z, gray.shape[::-1])
         points, anchors = preserve_landmarks(
             corners,

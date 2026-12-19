@@ -53,6 +53,13 @@ def _pick(data, center, base, pose, focus):
     right, up, back = _axes(pose)
     distance = base / pose[2]
     pixel = (np.asarray(focus) - 0.5) * SIZE
+    mesh = getattr(data, "mesh", None)
+    if mesh is not None:
+        from .mesh_view import pick
+
+        ray = -back + (right * pixel[0] - up * pixel[1]) / FOCAL
+        hit = pick(mesh, center + back * distance, ray, NEAR)
+        return center if hit is None else hit
     # Broad phase uses the shader's maximum sprite half width of 48 pixels.
     xyz = data[:, :3]
     z = float(distance + center @ back) - np.einsum("ij,j->i", xyz, back)

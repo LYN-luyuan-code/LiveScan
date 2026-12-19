@@ -13,20 +13,28 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
+import cv2
+import numpy as np
 import psutil
 import qrcode
 from aiohttp import WSMsgType, web
 from PIL import Image
 
+from . import desktop_events
 from .camera import Camera
 from .clean import SurfaceFilter, selected
 from .demo import packet
+from .detail import Archive, preview
+from .dual import DualCamera
 from .export import to_ply
 from .fusion import Map
+from .glb import to_glb
 from .live import DEFAULT_RADIUS, RADII, LiveMap
+from .pc_input import LocalInput
 from .precision import PROFILES
-from .protocol import MAX_PACKET, decode, gravity_reference
+from .protocol import MAX_PACKET, capture_reference, decode, gravity_reference
 from .render import Renderer
+from .surface import reconstruct
 from .tracking import Tracker
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,6 +96,7 @@ class Studio:
         self.filter = self.worker.submit(SurfaceFilter).result()
         self.far = 5.0
         self.scanner = None
+        self.pc = LocalInput(self)
         self.viewers = 0
         self.listeners = set()
         self.render_cache = {}
@@ -96,6 +105,8 @@ class Studio:
         self.live_mode = False
         self.live_radius = DEFAULT_RADIUS
         self.next_quality = "balanced"
+        self.detail_pool = ThreadPoolExecutor(1)
+        self.detail_job = None
         self.reset()
 
     def new_cloud(self, live):
@@ -133,15 +144,74 @@ class Studio:
             self.worker.submit(self.filter.reset)
             self.worker.submit(cloud.prepare)
             self.cloud = cloud
+            self.invalidate_detail(clear=True)
             self.quality = preset
             if self.input_version == 3:
+                self.dual = DualCamera()
                 self.tracker.new_geometry(preset)
                 self.metrics = self.tracker.metrics()
             self.data = cloud.data
             self.live_reach = None
             self.changed()
 
+    def invalidate_detail(self, clear=False):
+        if self.detail_job is not None:
+            self.detail_job.cancel()
+            self.detail_job = None
+        if clear:
+            self.archive = Archive()
+        self.detail = None
+        self.detail_seconds = 0
+        self.detail_state = "collecting"
+
+    @property
+    def detail_enabled(self):
+        return (
+            self.input_version == 3
+            and not self.live_mode
+            and self.quality != "fast"
+            and self.renderer.ctx.version_code >= 430
+        )
+
+    def display(self):
+        return self.detail if self.detail else (self.data, self.rig)
+
+    def finish_scan(self):
+        if not self.detail_enabled or self.detail_job is not None or self.detail:
+            return
+        if len(self.archive.views) < 3:
+            self.detail_state = "insufficient"
+            return
+        self.detail_state = "refining"
+        self.detail_job = asyncio.create_task(
+            self.refine(self.archive.snapshot(), self.quality, self.region)
+        )
+
+    async def refine(self, views, quality, region):
+        start = time.perf_counter()
+        try:
+            mesh, adjusted = await asyncio.get_running_loop().run_in_executor(
+                self.detail_pool, reconstruct, views, quality, region
+            )
+            if self.detail_job is not asyncio.current_task() or self.state != "stopped":
+                return
+            self.detail = preview(mesh, adjusted, self.rig)
+            self.detail_state = "ready"
+            self.epoch = self.revision + 1
+        except Exception as exc:  # noqa: BLE001 - isolate optional OpenGL/CV providers
+            # The original Gaussian capture remains available after any failure.
+            logging.getLogger(__name__).warning(
+                "Surface refinement failed (%s)", type(exc).__name__
+            )
+            self.detail_state = "failed"
+        finally:
+            if self.detail_job is asyncio.current_task():
+                self.detail_seconds = round(time.perf_counter() - start, 2)
+                self.detail_job = None
+                self.changed()
+
     def reset(self):
+        self.invalidate_detail(clear=True)
         initial = not hasattr(self, "cloud")
         if not initial:
             self.worker.submit(self.cloud.close)
@@ -158,6 +228,7 @@ class Studio:
         ready = self.worker.submit(self.cloud.prepare)
         if initial:
             ready.result()
+        self.dual = DualCamera()
         self.tracker = Tracker()
         self.input_version = None
         self.metrics = self.tracker.metrics()
@@ -175,6 +246,9 @@ class Studio:
         self.source = "none"
 
     async def close(self):
+        await self.pc.close()
+        self.invalidate_detail(clear=True)
+        await asyncio.to_thread(self.detail_pool.shutdown, cancel_futures=True)
         await asyncio.wrap_future(self.worker.submit(self.cloud.close))
         await asyncio.wrap_future(self.worker.submit(self.filter.close))
         self.worker.shutdown()
@@ -218,6 +292,7 @@ class Studio:
                 cloud = self.new_cloud(True)
                 self.quality = self.next_quality
                 if self.input_version == 3:
+                    self.dual = DualCamera()
                     self.tracker.new_geometry(self.quality)
                     self.metrics = self.tracker.metrics()
                 self.worker.submit(self.filter.reset)
@@ -242,6 +317,7 @@ class Studio:
                 )
             self.worker.submit(old.close)
             self.cloud = cloud
+            self.invalidate_detail(clear=True)
             self.live_mode = enabled
             self.live_reach = None
             self.tracker.recovery = None
@@ -266,13 +342,14 @@ class Studio:
                 return
             region = None
             if value:
-                view = camera.view(self.epoch, self.data)
+                view = camera.view(self.epoch, self.display()[0])
                 if not self.points or view[3] != "orbit" or view[4] is None:
                     raise ValueError("请先在自由视角双击模型选中心")
                 region = (*view[4][:3], float(value))
             points, data = await asyncio.to_thread(self.snapshot, region)
             if region and not points:
                 raise ValueError("选区内无点，请双击表面重新选中心")
+            self.invalidate_detail()
             self.region = region
             self.cloud.break_streak()
             self.points = points
@@ -293,7 +370,9 @@ class Studio:
             if len(self.render_cache) >= 6:
                 self.render_cache.pop(next(iter(self.render_cache)))
             self.render_cache[view] = asyncio.create_task(
-                self.renderer.draw_async(self.gpu, self.data, view, self.rig)
+                self.renderer.draw_async(
+                    self.gpu, self.display()[0], view, self.display()[1]
+                )
             )
         return await asyncio.shield(self.render_cache[view])
 
@@ -308,7 +387,17 @@ class Studio:
             "type": "status",
             "version": 1,
             "frame_versions": [1, 2, 3] if self.vision is not None else [1, 2],
+            "pc_controls": 1,
+            "pc_input": self.pc.info(),
             "gravity_controls": int(self.vision is not None),
+            "imu_controls": int(self.vision is not None),
+            "rig_controls": int(self.vision is not None),
+            "front_state": "off",
+            "front_samples": 0,
+            "front_frames": 0,
+            "front_skew_ms": None,
+            "imu_state": "off",
+            "imu_correction_deg": 0.0,
             "view_controls": 2,
             "filter_controls": 1,
             "live_controls": 1,
@@ -325,6 +414,14 @@ class Studio:
             "gpu_filter": self.filter.ctx is not None,
             "gpu_clean": self.cloud.gpu_clean and self.input_version != 3,
             "gpu_order": self.renderer.gpu_order,
+            "surface_state": self.detail_state if self.detail_enabled else "off",
+            "surface_seconds": self.detail_seconds,
+            "surface_views": len(self.archive.views),
+            "surface_triangles": len(self.detail[0].mesh.faces) if self.detail else 0,
+            "surface_mm": round(self.detail[0].mesh.spacing * 1000, 2)
+            if self.detail
+            else 0,
+            "surface_loops": self.detail[0].mesh.loops if self.detail else 0,
             "observed_sides": True,
             "merged": 0,
             "pending": 0,
@@ -367,7 +464,43 @@ class Studio:
             "voxel_mm": round(1000 * self.cloud.voxel, 1),
         }
 
-    async def accept(self, data, last, gravity=None):
+    def fuse_front(self, front, rear, far):
+        dual = self.dual
+        try:
+            verified = dual.measure(self.tracker, front)
+        except (cv2.error, np.linalg.LinAlgError, ValueError):
+            return 0
+        if verified is None:
+            return 0
+        clean, samples, _ = dual.filter.apply(
+            verified, far, self.region, self.cloud.voxel, profile=PROFILES[self.quality]
+        )
+        if self.live_mode:
+            samples = samples[
+                np.linalg.norm(samples[:, :3] - rear.translation, axis=1)
+                <= self.cloud.live_radius
+            ]
+        if not len(samples):
+            return 0
+        samples, matched = self.filter.associate_map(
+            self.cloud, samples, clean, self.region, guard=True
+        )
+        if not len(samples):
+            return 0
+        self.cloud.integrate(samples, eye=clean.translation, group=self.tracker.group)
+        dual.frames += 1
+        status = self.tracker.status
+        status.update(
+            front_state="fused",
+            front_frames=dual.frames,
+            front_samples=len(samples),
+            map_matches=status.get("map_matches", 0) + matched,
+        )
+        if self.detail_enabled:
+            self.archive.record_front(dual.key, verified, rear.time, far, self.region)
+        return len(samples)
+
+    async def accept(self, data, last, gravity=None, *, capture=None):
         start = time.perf_counter()
         seq, frame = await asyncio.to_thread(decode, data)
         if (
@@ -376,6 +509,11 @@ class Studio:
             and (seq, frame.time) == gravity[:2]
         ):
             frame = replace(frame, gravity_up=gravity[2])
+        pair, auxiliary = (
+            await asyncio.to_thread(capture_reference, capture, seq, frame)
+            if capture is not None
+            else (None, None)
+        )
         if frame.time <= last:
             raise ValueError("stale pose")
 
@@ -392,8 +530,13 @@ class Studio:
 
                 self.tracker = VisionTracker(self.vision, self.inference, self.quality)
             self.input_version = version
-            measured = self.tracker.align(frame, live=self.live_mode)
+            measured = (
+                self.tracker.align(frame, live=self.live_mode, dual=True)
+                if vision and pair is not None
+                else self.tracker.align(frame, live=self.live_mode)
+            )
             self.tracker.status.update(merged=0, pending=0, filtered=0)
+            front = self.dual.begin(self.tracker, pair, auxiliary) if vision else None
             if measured is None or measured.depth is None:
                 self.cloud.break_streak()
                 return self.points, self.data, 0, 0, 0
@@ -452,6 +595,9 @@ class Studio:
                         self.tracker.pending_loop = None
                         if moved:
                             self.tracker.corrected(correction, moved, merged)
+                            self.archive.correct(correction)
+                            self.dual.reset(pair)
+                            front = None
                     if self.live_mode:
                         self.cloud.prune(measured.translation)
                     samples, matched = self.filter.associate_map(
@@ -459,6 +605,7 @@ class Studio:
                         samples,
                         clean,
                         self.region,
+                        guard=self.dual.frames > 0,
                     )
                     self.tracker.status["map_matches"] = matched
             else:
@@ -466,6 +613,7 @@ class Studio:
                     evidence, self.region, far, ticket=ticket
                 )
             expired = self.live_mode and self.expired != self.cloud.expired
+            secondary = 0
             if len(samples):
                 self.cloud.integrate(
                     samples,
@@ -473,11 +621,20 @@ class Studio:
                     group=self.tracker.group if vision else 0,
                 )
                 self.tracker.integrated += 1
+                if vision and self.detail_enabled:
+                    self.archive.record(self.tracker, measured, far, self.region)
+                if front is not None:
+                    secondary = self.fuse_front(front, measured, far)
             if self.live_mode:
                 reach = self.cloud.reach(evidence.translation)
             if not len(samples) and not removed and not expired:
                 return self.points, self.data, filled, 0, 0
-            return *self.snapshot(self.region), filled, len(samples), removed
+            return (
+                *self.snapshot(self.region),
+                filled,
+                len(samples) + secondary,
+                removed,
+            )
 
         async with self.map_lock:
             reach = self.live_reach
@@ -513,8 +670,19 @@ class Studio:
             "mode": self.mode,
         }
 
+    def end_capture(self):
+        self.dual.reset()
+        for target in (self.tracker.status, self.metrics):
+            target.update(
+                front_state="off",
+                front_samples=0,
+                front_skew_ms=None,
+                imu_state="off",
+                imu_correction_deg=0.0,
+            )
+
     async def scan(self, request):
-        if self.scanner is not None or self.source == "loading":
+        if self.scanner is not None or self.source in ("loading", "usb", "rtmp"):
             raise web.HTTPConflict(text="scanner busy")
         ws = web.WebSocketResponse(
             max_msg_size=MAX_PACKET + 1, heartbeat=15, compress=False
@@ -524,13 +692,18 @@ class Studio:
             await ws.prepare(request)
             self.pairing.observe(request, "online")
             last = 0
-            pending_gravity = None
+            pending_gravity = pending_capture = None
+            self.dual.reset()
             await ws.send_json(self.info())
             async for msg in ws:
                 try:
                     if msg.type == WSMsgType.TEXT:
-                        pending_gravity = None
+                        pending_gravity = pending_capture = None
                         cmd = json.loads(msg.data)
+                        if isinstance(cmd, dict) and cmd.get("type") == "capture":
+                            if self.vision is not None and self.state == "scanning":
+                                pending_capture = cmd
+                            continue
                         if isinstance(cmd, dict) and cmd.get("type") == "gravity":
                             if self.vision is not None and self.state == "scanning":
                                 pending_gravity = gravity_reference(cmd)
@@ -543,10 +716,18 @@ class Studio:
                         ):
                             raise ValueError("command")
                         c = cmd["type"]
+                        if c in ("pause", "stop"):
+                            self.end_capture()
                         if c == "reset" or (c == "start" and self.source == "demo"):
                             async with self.map_lock:
                                 self.reset()
                             last = 0
+                        if c in ("start", "pause"):
+                            had_detail = self.detail is not None
+                            self.invalidate_detail()
+                            if had_detail:
+                                self.epoch = self.revision + 1
+                                self.changed()
                         if c == "start":
                             self.source = "phone"
                         self.state = {
@@ -555,26 +736,32 @@ class Studio:
                             "stop": "stopped",
                             "reset": "idle",
                         }[c]
+                        if c == "stop":
+                            self.finish_scan()
                         await ws.send_json(self.info())
                     elif msg.type == WSMsgType.BINARY:
                         gravity, pending_gravity = pending_gravity, None
+                        capture, pending_capture = pending_capture, None
                         if self.state != "scanning":
                             raise ValueError("start required")
-                        last, ack = await self.accept(msg.data, last, gravity)
+                        last, ack = await self.accept(
+                            msg.data, last, gravity, capture=capture
+                        )
                         await ws.send_json(ack)
                     else:
-                        pending_gravity = None
+                        pending_gravity = pending_capture = None
                 except (
                     ValueError,
                     OSError,
                     OverflowError,
                     Image.DecompressionBombError,
                 ) as e:
-                    pending_gravity = None
+                    pending_gravity = pending_capture = None
                     await ws.send_json({"type": "error", "message": str(e)[:120]})
         finally:
             self.pairing.observe(request, "closed" if ws.prepared else "failed")
             self.scanner = None
+            self.end_capture()
             if self.state == "scanning":
                 self.state = "paused"
         return ws
@@ -599,7 +786,7 @@ class Studio:
                     await ws.send_json(self.info())
                     tick = now + 0.5
                 wake.clear()
-                view = camera.view(self.epoch, self.data)
+                view = camera.view(self.epoch, self.display()[0])
                 current = (self.revision, view)
                 if last != current:
                     if now < next_frame:
@@ -609,7 +796,7 @@ class Studio:
                     # frame due to timer jitter. Keep one latest revision,
                     # with headroom for gestures and bursty camera arrivals.
                     next_frame = now + 1 / (60 if self.renderer.gpu_order else 30)
-                    epoch, data = self.epoch, self.data
+                    epoch, data = self.epoch, self.display()[0]
                     jpeg = await self.render(view)
                     if epoch != self.epoch:
                         continue
@@ -650,7 +837,7 @@ class Studio:
                                     {"type": "error", "message": str(exc)}
                                 )
                             continue
-                        await camera.change(obj, self.epoch, self.data)
+                        await camera.change(obj, self.epoch, self.display()[0])
                         wake.set()
                     except (ValueError, KeyError, TypeError, OverflowError):
                         await ws.send_json({"type": "error", "message": "bad view"})
@@ -681,6 +868,7 @@ class Studio:
             if self.scanner is not None or self.source not in ("none", "demo"):
                 raise web.HTTPConflict()
             self.reset()
+            self.pc.serial += 1
             self.source = "loading"
         try:
             # A small synthetic lateral sweep demonstrates the moving camera
@@ -717,7 +905,7 @@ def local_ip():
 def create_app(key, depth=None, lan=None, *, vision=None):
     studio = Studio(key, depth, vision)
     token = secrets.token_urlsafe(18)
-    apk = ROOT / "builds" / "LiveScan.apk"
+    apk = desktop_events.installer(ROOT)
 
     async def model(request):
         async with studio.map_lock:
@@ -734,13 +922,26 @@ def create_app(key, depth=None, lan=None, *, vision=None):
             headers={"Content-Disposition": 'attachment; filename="scan.ply"'},
         )
 
+    async def surface(request):
+        if not studio.detail:
+            raise web.HTTPConflict(text="Textured surface unavailable")
+        mesh = studio.detail[0].mesh
+        return web.Response(
+            body=await asyncio.to_thread(to_glb, mesh),
+            content_type="model/gltf-binary",
+            headers={
+                "Content-Disposition": 'attachment; filename="scan.glb"',
+                "Cache-Control": "no-store",
+            },
+        )
+
     async def desktop(request):
         return web.json_response(
             {"address": lan, "apk": apk.is_file(), "link": studio.pairing.status()},
             headers={"Cache-Control": "no-store"},
         )
 
-    async def local_pairing(request):
+    def require_local(request):
         port = request.transport.get_extra_info("sockname")[1]
         if (
             request.remote not in ("127.0.0.1", "::1")
@@ -749,7 +950,14 @@ def create_app(key, depth=None, lan=None, *, vision=None):
             or request.headers.get("X-Workbench") != "local"
         ):
             raise web.HTTPForbidden()
+
+    async def local_pairing(request):
+        require_local(request)
         return web.json_response({"key": key}, headers={"Cache-Control": "no-store"})
+
+    async def pc_input(request):
+        require_local(request)
+        return await studio.pc.control(request)
 
     async def install(request):
         health_check = request.query.get("mode") == "health"
@@ -831,8 +1039,10 @@ def create_app(key, depth=None, lan=None, *, vision=None):
             web.get("/health", health),
             web.get("/api/status", status),
             web.get("/api/model.ply", model),
+            web.get("/api/model.glb", surface),
             web.get("/api/desktop", desktop),
             web.post("/api/local-pairing", local_pairing),
+            web.post("/api/pc-input", pc_input),
             web.get("/api/apk", download),
             web.get("/api/install-qr", install),
             web.post("/api/demo", studio.demo),
@@ -849,6 +1059,7 @@ def create_app(key, depth=None, lan=None, *, vision=None):
 
 
 def main():
+    desktop_events.enable()
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
@@ -881,8 +1092,16 @@ def main():
         print(
             "No indoor weights. Demo only. Run Start.cmd to enable Camera2.", flush=True
         )
+    app = create_app(key, lan=lan, vision=vision)
+    desktop_events.event(
+        "demo_only"
+        if vision is None
+        else "cuda"
+        if vision.provider == "CUDAExecutionProvider"
+        else "cpu"
+    )
     web.run_app(
-        create_app(key, lan=lan, vision=vision),
+        app,
         host=args.host,
         port=args.port,
         access_log=None,

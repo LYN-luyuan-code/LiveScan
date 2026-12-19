@@ -9,8 +9,8 @@ android {
         applicationId 'lan.rgs'
         minSdk 26
         targetSdk 35
-        versionCode 13
-        versionName '3.1-debug'
+        versionCode 15
+        versionName '3.5.1-debug'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

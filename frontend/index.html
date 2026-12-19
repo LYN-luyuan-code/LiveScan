@@ -8,7 +8,7 @@
 <body>
 <header>
   <div class="logo"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 2 29 9v14l-13 7L3 23V9Z M3 9l13 7 13-7M16 16v14M9 6l13 7v7"/><circle cx="22" cy="21" r="2" fill="currentColor"/></svg>实时高斯</div>
-  <div class="actions"><span id="status">正在连接</span><button id="pair">连接手机</button></div>
+  <div class="actions"><span id="status">正在连接</span><button id="pcButton" hidden>电脑输入</button><button id="pair">连接手机</button></div>
 </header>
 <main>
   <section>
@@ -54,6 +54,11 @@
       </div>
       <small id="qualityHint" role="status"></small>
     </div>
+    <div id="surfacePanel" hidden>
+      <b id="surfaceTitle">纹理重建</b>
+      <small id="surfaceHint" role="status"></small>
+      <button id="saveMesh" hidden>导出纹理模型　.glb</button>
+    </div>
     <div class="hero"><small><span id="countLabel">已融合高斯</span> <span id="limit"></span></small><strong id="count">0</strong>
       <small id="usage">地图容量占用 0%</small><progress max="2000000" value="0" id="capacity" aria-label="地图容量占用"></progress></div>
     <div id="tracking"><b id="lock">等待定位</b><div id="guide">等待相机画面</div></div>
@@ -88,6 +93,52 @@
     <button id="liveCancel" autofocus>取消</button>
     <button id="liveEnable">清空并开启</button>
   </div>
+</dialog>
+<dialog id="pcDialog" aria-labelledby="pcTitle">
+ <form method="dialog"><b id="pcTitle">电脑视频输入</b><button id="pcDismiss">关闭面板</button></form>
+ <div id="pcModes" role="group" aria-label="输入方式">
+  <button data-kind="usb" aria-pressed="true">USB 摄像头</button>
+  <button data-kind="listen" aria-pressed="false">接收 RTMP 推流</button>
+  <button data-kind="pull" aria-pressed="false">拉取 RTMP</button>
+ </div>
+ <div id="pcBody">
+  <div id="pcSettings">
+   <div id="pcUsb">
+    <label for="pcDevice">摄像头</label>
+    <div class="pcRow"><select id="pcDevice"></select><button id="pcRefresh">刷新</button></div>
+    <p>使用 Windows 视频设备。授权桌面应用访问相机，并关闭占用它的其他程序。</p>
+   </div>
+   <div id="pcListen" hidden>
+    <div class="pcRow"><label>接收网卡<select id="pcHost"></select></label><label>端口<input id="pcPort" type="number" min="1024" max="65535" value="1935"></label></div>
+    <p>先点「开始接收」，再在 OBS 自定义服务器填写以下地址，串流密钥填 <strong>scan</strong>。</p>
+    <output id="pcAddress"></output>
+    <p id="pcScope"></p>
+   </div>
+   <div id="pcPull" hidden>
+    <label for="pcUrl">局域网 RTMP 地址</label>
+    <input id="pcUrl" type="url" autocomplete="off" spellcheck="false" placeholder="rtmp://192.168.1.2/live/camera">
+    <p>从已开播的本机或局域网服务器读取。使用 IPv4 或 localhost，勿填写账户、密码或私密串流密钥。</p>
+   </div>
+   <div class="pcRow" id="pcCalibration">
+    <label>水平视场角 (°)<input id="pcFov" type="number" min="20" max="140" value="65" step="any"></label>
+    <label>采样上限 (fps)<input id="pcFps" type="number" min="1" max="30" value="10"></label>
+   </div>
+   <p>请按镜头实际视场角填写，估计值会影响尺度。移动相机，保持场景静止。</p>
+  </div>
+  <div id="pcMonitor">
+   <div id="pcCamera"><img id="pcPicture" alt="本机采集画面" hidden><span id="pcEmpty">等待视频输入</span></div>
+   <div id="pcPhase" role="status">待机</div>
+   <small id="pcMetrics"></small>
+   <p>关闭面板后采集继续。暂停仍会取景，点击「停止」释放设备并保留模型。</p>
+  </div>
+ </div>
+ <div id="pcNote" role="status"></div>
+ <div id="pcActions">
+  <button id="pcClear" hidden>清空电脑地图</button>
+  <button id="pcPause" hidden>暂停</button>
+  <button id="pcStop" hidden>停止</button>
+  <button id="pcStart">开始采集</button>
+ </div>
 </dialog>
 <dialog id="pairing"><form method="dialog"><b>连接手机</b><button>关闭</button></form>
 <div id="qrModes"><button id="apkMode" aria-pressed="true">下载 APP</button><button id="healthMode" aria-pressed="false">测试网络</button></div><div id="qr"></div>

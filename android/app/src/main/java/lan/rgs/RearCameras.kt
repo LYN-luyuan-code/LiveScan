@@ -11,7 +11,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal data class RearCamera(
+internal data class CameraOption(
     val id: String,
     val physical: String?,
     val cc: CameraCharacteristics,
@@ -20,14 +20,15 @@ internal data class RearCamera(
     val image: Size,
     val display: Size,
     val zoom: Float = 1f,
-    val digital: Rect? = null
+    val digital: Rect? = null,
+    val front: CameraOption? = null
 )
 
-internal fun rearCameras(manager: CameraManager): List<RearCamera> {
-    val result = mutableListOf<RearCamera>()
+internal fun rearCameras(manager: CameraManager): List<CameraOption> {
+    val result = mutableListOf<CameraOption>()
     val public = manager.cameraIdList.toList()
     fun read(id: String) = runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
-    fun descriptor(id: String, physical: String?, cc: CameraCharacteristics): RearCamera? {
+    fun descriptor(id: String, physical: String?, cc: CameraCharacteristics): CameraOption? {
         if (cc.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) return null
         val config = cc.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
         val previews = config.getOutputSizes(SurfaceTexture::class.java)
@@ -56,7 +57,7 @@ internal fun rearCameras(manager: CameraManager): List<RearCamera> {
         val route = if (physical != null) "物理 ID $physical" else "后摄 ID $id"
         val text = if (equivalent != null) "$kind · 约 ${equivalent}mm 等效" else kind
         val short = if (equivalent != null) "${equivalent}mm" else "#${physical ?: id}"
-        return RearCamera(id,physical,cc,"$text · $route",short,size,display)
+        return CameraOption(id,physical,cc,"$text · $route",short,size,display)
     }
 
     val seen = mutableSetOf<String>()
@@ -74,6 +75,29 @@ internal fun rearCameras(manager: CameraManager): List<RearCamera> {
     }
     val base = result.firstOrNull() ?: return result
     result[0] = base.copy(label="默认 · ${base.label}",short="1×")
+    // Only use public IDs in an advertised concurrent set. Opposite-facing
+    // physical IDs of a logical camera do not establish concurrent support.
+    if (Build.VERSION.SDK_INT>=30) {
+        val sets = runCatching { manager.concurrentCameraIds }.getOrDefault(emptySet())
+        fun realtime(cc: CameraCharacteristics) =
+            cc.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
+                CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+        val backs = result.filter { it.physical==null && realtime(it.cc) &&
+            it.image.width<=1280 && it.image.height<=960 && it.display.width<=1280 && it.display.height<=960 }
+        for (id in public) {
+            val front = read(id) ?: continue
+            if (front.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_FRONT ||
+                !realtime(front)) continue
+            val back = backs.firstOrNull { b -> sets.any { b.id in it && id in it } } ?: continue
+            val size = front.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputSizes(ImageFormat.YUV_420_888)?.filter {
+                    it.width in 64..1280 && it.height in 64..960 && it.width%2==0 && it.height%2==0
+                }?.minByOrNull { abs(it.width-640)+abs(it.height-480) } ?: continue
+            val other = CameraOption(id,null,front,"前摄","前摄",size,size)
+            result.add(1,back.copy(label="前后双摄 · 同时建模",short="双摄",front=other))
+            break
+        }
+    }
     val cc = base.cc
     val ratios = if (Build.VERSION.SDK_INT >= 30)
         cc.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) else null

@@ -16,6 +16,21 @@ class LiveStage(
     model: ImageView
 ) : ViewGroup(context) {
     private val gap = (resources.displayMetrics.density * 6).toInt()
+    private val front = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        setBackgroundColor(Color.BLACK)
+        visibility = GONE
+        contentDescription = "前摄 · 本机预览"
+    }
+    private val clearFront = Runnable { showFront(null) }
+
+    fun showFront(bitmap: android.graphics.Bitmap?) {
+        removeCallbacks(clearFront)
+        front.setImageBitmap(bitmap)
+        front.visibility = if (bitmap!=null) VISIBLE else GONE
+        if (bitmap!=null) postDelayed(clearFront,850)
+    }
+
     private val empty = TextView(context).apply {
         gravity = Gravity.CENTER
         setTextColor(Color.rgb(178,197,208))
@@ -36,6 +51,7 @@ class LiveStage(
 
     init {
         addView(preview, LayoutParams(-1,-1))
+        addView(front, LayoutParams(-2,-2))
         addView(remote, LayoutParams(-1,-1))
         waiting(false)
     }
@@ -62,12 +78,15 @@ class LiveStage(
         panels = Panels.fit(mode,w,h,gap)
         fun exact(size: Int) = MeasureSpec.makeMeasureSpec(size,MeasureSpec.EXACTLY)
         preview.measure(exact(w),exact(panels.cameraHeight))
+        val edge = minOf(w/4,panels.cameraHeight/2)
+        front.measure(exact(edge),exact(edge))
         if (remote.visibility != View.GONE) remote.measure(exact(w),exact(panels.modelHeight))
         setMeasuredDimension(w,h)
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         preview.layout(0,0,r-l,panels.cameraHeight)
+        front.layout(gap,gap,gap+front.measuredWidth,gap+front.measuredHeight)
         if (remote.visibility != View.GONE) remote.layout(0,panels.modelTop,r-l,b-t)
     }
 }

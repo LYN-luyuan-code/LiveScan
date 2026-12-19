@@ -1,7 +1,7 @@
 <Window x:Class="LiveScan.Desktop.MainWindow"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="实时高斯 · 桌面控制台" Width="1170" Height="798" MinWidth="938" MinHeight="662"
+ Title="实时高斯 · LiveScan 3.7" Width="1220" Height="835" MinWidth="938" MinHeight="662"
  WindowStartupLocation="CenterScreen" Background="#EFF3F6" Foreground="#182938"
  FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14"
  UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
@@ -90,6 +90,30 @@
     </DataTrigger>
    </Style.Triggers>
   </Style>
+  <Style TargetType="ComboBox">
+   <Setter Property="Height" Value="31"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+   <Setter Property="Padding" Value="7,2"/><Setter Property="FontSize" Value="13"/>
+  </Style>
+  <Style TargetType="TextBox">
+   <Setter Property="Height" Value="31"/><Setter Property="Padding" Value="7,2"/>
+   <Setter Property="BorderBrush" Value="#C5D3DB"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+  <Style x:Key="Field" TargetType="TextBlock" BasedOn="{StaticResource Label}">
+   <Setter Property="Margin" Value="0,13,0,5"/>
+  </Style>
+  <Style x:Key="Help" TargetType="TextBlock" BasedOn="{StaticResource Label}">
+   <Setter Property="LineHeight" Value="20"/><Setter Property="TextWrapping" Value="Wrap"/>
+   <Setter Property="Margin" Value="0,6,0,0"/><Setter Property="FontSize" Value="12"/>
+  </Style>
+  <Style x:Key="Inset" TargetType="Border">
+   <Setter Property="CornerRadius" Value="8"/><Setter Property="Background" Value="#EDF7F5"/>
+   <Setter Property="Padding" Value="12"/><Setter Property="Margin" Value="0,15,0,0"/>
+  </Style>
+  <Style x:Key="Section" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="BorderThickness" Value="0"/><Setter Property="Height" Value="31"/>
+   <Setter Property="Padding" Value="0"/><Setter Property="Background" Value="Transparent"/>
+   <Setter Property="Foreground" Value="#516579"/>
+  </Style>
  </Window.Resources>
  <Grid x:Name="Shell">
   <Grid>
@@ -106,9 +130,14 @@
       </Border>
       <TextBlock Margin="12,0,0,0" FontSize="21" FontWeight="Bold" VerticalAlignment="Center">实时高斯</TextBlock>
       <Border Width="1" Height="19" Background="#D8E0E7" Margin="18,0"/>
-      <TextBlock Style="{StaticResource Label}" FontSize="14">桌面控制台</TextBlock>
+      <TextBlock Style="{StaticResource Label}" FontSize="14">LiveScan 3.7</TextBlock>
+      <ComboBox x:Name="PortChoice" Width="112" Margin="18,0,0,0" SelectionChanged="PortChanged" ToolTip="只切换管理目标，不会停止原来的服务">
+       <ComboBoxItem>端口 8765</ComboBoxItem><ComboBoxItem>端口 8766</ComboBoxItem>
+      </ComboBox>
      </StackPanel>
      <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+      <Button x:Name="InputButton" Click="OpenInput" IsEnabled="False" Margin="0,0,10,0"
+              ToolTip="在右侧采集页管理 USB 摄像头和 RTMP 输入">USB / RTMP 输入</Button>
       <Button x:Name="WebButton" Click="OpenWeb" IsEnabled="False" Margin="0,0,10,0">
        <StackPanel Orientation="Horizontal">
         <Path Stroke="#415968" StrokeThickness="1.5" Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center" Data="M8,2 H2 V14 H14 V8 M8,8 L14,2 M9,2 H14 V7"/>
@@ -124,13 +153,13 @@
      </StackPanel>
     </DockPanel>
    </Border>
-   <Grid Grid.Row="1" Margin="22,20,22,0">
-    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="18"/><ColumnDefinition Width="318"/></Grid.ColumnDefinitions>
+   <Grid Grid.Row="1" Margin="17,14,17,0">
+    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="14"/><ColumnDefinition Width="332"/></Grid.ColumnDefinitions>
     <Grid>
-     <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="16"/><RowDefinition Height="122"/></Grid.RowDefinitions>
-     <Border Background="#101F2C" CornerRadius="13" ClipToBounds="True">
+     <Grid.RowDefinitions><RowDefinition x:Name="StageHeight"/><RowDefinition x:Name="StageGap" Height="12"/><RowDefinition x:Name="LogHeight" Height="224"/></Grid.RowDefinitions>
+     <Border x:Name="Stage" Background="#101F2C" CornerRadius="13" ClipToBounds="True">
       <Grid>
-       <Grid.RowDefinitions><RowDefinition Height="57"/><RowDefinition/><RowDefinition Height="52"/></Grid.RowDefinitions>
+       <Grid.RowDefinitions><RowDefinition Height="50"/><RowDefinition/><RowDefinition Height="43"/></Grid.RowDefinitions>
        <Grid Margin="20,0,16,0">
         <StackPanel Orientation="Horizontal">
          <TextBlock Foreground="White" Style="{StaticResource Title}">三维预览</TextBlock>
@@ -153,7 +182,7 @@
         <Image x:Name="Frame" Stretch="Uniform" Cursor="Hand" Visibility="Collapsed" Focusable="True"/>
         <Grid x:Name="Cover">
          <Image x:Name="CloudArt" Stretch="UniformToFill" IsHitTestVisible="False"/>
-         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-36,0,0">
+         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-10,0,0">
           <TextBlock x:Name="CoverTitle" Foreground="#F6FBFF" FontSize="22" FontWeight="SemiBold" TextAlignment="Center">正在检查服务</TextBlock>
           <TextBlock x:Name="CoverText" TextWrapping="Wrap" MaxWidth="438" TextAlignment="Center" Foreground="#BDCFE0" Margin="0,10,0,21">正在读取本机状态</TextBlock>
           <Button x:Name="ViewButton" Click="OpenPreview" Visibility="Collapsed" Height="42" Width="162" Background="#66E8CA" BorderThickness="0" Foreground="#0A3938">
@@ -178,40 +207,72 @@
        </Grid>
       </Grid>
      </Border>
-     <Border Grid.Row="2" Style="{StaticResource Card}" Padding="0,14">
+     <Border Grid.Row="2" Style="{StaticResource Card}" Padding="0">
       <Grid>
-       <Grid.ColumnDefinitions><ColumnDefinition Width="1.13*"/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-       <StackPanel Margin="20,0" VerticalAlignment="Center">
-        <TextBlock Style="{StaticResource Label}">地图点数</TextBlock>
-        <TextBlock x:Name="PointCount" Style="{StaticResource Number}">—</TextBlock>
-        <Grid Height="6" Margin="0,11,0,3">
-         <Border Background="#E6EDF1" CornerRadius="3"/>
-         <Border x:Name="Usage" Background="#0F9584" CornerRadius="3" RenderTransformOrigin="0,0.5"><Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform></Border>
+       <Grid.RowDefinitions><RowDefinition Height="62"/><RowDefinition Height="42"/><RowDefinition/></Grid.RowDefinitions>
+       <Grid Margin="15,0">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="1.2*"/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+         <DockPanel><TextBlock Style="{StaticResource Label}">地图点数</TextBlock><TextBlock x:Name="PointCount" FontWeight="SemiBold" FontSize="18" HorizontalAlignment="Right">—</TextBlock></DockPanel>
+         <Border Height="4" Background="#E3EEEE" CornerRadius="2" Margin="0,6,0,0">
+          <Border x:Name="Usage" Background="#00887A" CornerRadius="2" RenderTransformOrigin="0,0.5"><Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform></Border>
+         </Border>
+        </StackPanel>
+        <Grid Grid.Column="1" Margin="8,10,10,9">
+         <TextBlock Style="{StaticResource Label}" VerticalAlignment="Top" Margin="0,3,0,0">帧率 FPS</TextBlock>
+         <TextBlock x:Name="Fps" FontSize="18" FontWeight="SemiBold" HorizontalAlignment="Right">—</TextBlock>
+         <Polyline x:Name="Trend" Stroke="#0D907B" StrokeThickness="1.6" Height="17" VerticalAlignment="Bottom" StrokeLineJoin="Round"/>
         </Grid>
-       </StackPanel>
-       <Border Width="1" Background="#E3E9EF" Grid.Column="1" HorizontalAlignment="Left" Margin="0,7"/>
-       <StackPanel Margin="20,0" Grid.Column="1" VerticalAlignment="Center">
-        <TextBlock Style="{StaticResource Label}">采集帧率</TextBlock>
-        <StackPanel Orientation="Horizontal">
-         <TextBlock x:Name="Fps" Style="{StaticResource Number}">—</TextBlock>
-         <TextBlock Style="{StaticResource Label}" VerticalAlignment="Bottom" Margin="6,0,0,5">FPS</TextBlock>
+        <StackPanel Grid.Column="2" Margin="8,0,0,0" VerticalAlignment="Center">
+         <DockPanel><TextBlock Style="{StaticResource Label}">耗时 ms</TextBlock><TextBlock x:Name="Duration" FontWeight="SemiBold" FontSize="18" HorizontalAlignment="Right">—</TextBlock></DockPanel>
+         <TextBlock x:Name="Memory" Style="{StaticResource Label}" FontSize="12" HorizontalAlignment="Right">内存  —</TextBlock>
         </StackPanel>
-        <Polyline x:Name="Trend" Stroke="#0D907B" StrokeThickness="1.7" Height="18" Stretch="Fill" StrokeLineJoin="Round" Margin="0,2,0,0"/>
-       </StackPanel>
-       <Border Width="1" Background="#E3E9EF" Grid.Column="2" HorizontalAlignment="Left" Margin="0,7"/>
-       <StackPanel Grid.Column="2" Margin="20,0" VerticalAlignment="Center">
-        <TextBlock Style="{StaticResource Label}">处理耗时</TextBlock>
-        <StackPanel Orientation="Horizontal">
-         <TextBlock x:Name="Duration" Style="{StaticResource Number}">—</TextBlock>
-         <TextBlock Style="{StaticResource Label}" VerticalAlignment="Bottom" Margin="6,0,0,5">ms</TextBlock>
-        </StackPanel>
-        <TextBlock x:Name="Memory" Style="{StaticResource Label}" TextTrimming="CharacterEllipsis" FontSize="12" Margin="0,2,0,0">内存  —</TextBlock>
-       </StackPanel>
+       </Grid>
+       <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="#E3E9EF" Padding="14,0">
+        <DockPanel LastChildFill="False">
+         <TextBlock Style="{StaticResource Title}" FontSize="14">运行日志</TextBlock>
+         <TextBlock x:Name="LogCount" Style="{StaticResource Label}" Margin="6,0" FontSize="12"/>
+         <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+          <ComboBox x:Name="LogLevel" Height="26" FontSize="12" Width="83" SelectedIndex="0" SelectionChanged="LogFilter">
+           <ComboBoxItem>全部级别</ComboBoxItem><ComboBoxItem>警告以上</ComboBoxItem><ComboBoxItem>仅错误</ComboBoxItem>
+          </ComboBox>
+          <Button x:Name="LogPause" Style="{StaticResource Small}" Margin="6,0,0,0" Click="LogAction">暂停滚动</Button>
+          <Button x:Name="LogCopy" Style="{StaticResource Small}" Margin="4,0,0,0" Click="LogAction">复制</Button>
+          <Button x:Name="LogSave" Style="{StaticResource Small}" Margin="4,0,0,0" Click="LogAction">导出</Button>
+          <Button x:Name="LogClear" Style="{StaticResource Small}" Margin="4,0,0,0" Click="LogAction">清空</Button>
+          <Button x:Name="LogExpand" Style="{StaticResource Small}" Margin="4,0,0,0" Click="LogAction">展开</Button>
+         </StackPanel>
+        </DockPanel>
+       </Border>
+       <ListBox Grid.Row="2" x:Name="LogList" ToolTip="最新事件在上方，复制和导出按时间正序排列" BorderThickness="0" Margin="8,0,8,7" Padding="0"
+                HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                ScrollViewer.CanContentScroll="True" VirtualizingPanel.VirtualizationMode="Recycling">
+        <ListBox.ItemTemplate><DataTemplate>
+         <Grid Margin="2,2">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="69"/><ColumnDefinition Width="40"/><ColumnDefinition Width="52"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <TextBlock Text="{Binding Clock}" Foreground="#627485" FontSize="12" FontFamily="Consolas" Margin="0,3,0,0"/>
+          <TextBlock Grid.Column="1" Text="{Binding Level}" FontSize="12" Foreground="{Binding Tint}" FontWeight="SemiBold"/>
+          <TextBlock Grid.Column="2" Text="{Binding Topic}" FontSize="12" Foreground="#516D80"/>
+          <TextBlock Grid.Column="3" Text="{Binding Message}" FontSize="12" Foreground="#25394A" TextWrapping="Wrap"/>
+         </Grid>
+        </DataTemplate></ListBox.ItemTemplate>
+       </ListBox>
       </Grid>
      </Border>
     </Grid>
-    <Grid Grid.Column="2" SizeChanged="SidebarSize">
-     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="14"/><RowDefinition Height="Auto"/><RowDefinition Height="14"/><RowDefinition/></Grid.RowDefinitions>
+    <Grid Grid.Column="2">
+     <Grid.RowDefinitions><RowDefinition Height="49"/><RowDefinition/></Grid.RowDefinitions>
+     <Border Background="#DFE8EE" CornerRadius="9" Padding="4" Margin="0,0,0,10">
+      <UniformGrid Columns="5">
+       <Button x:Name="OverviewTab" Click="SelectTab" Style="{StaticResource Section}">总览</Button>
+       <Button x:Name="CaptureTab" Click="SelectTab" Style="{StaticResource Section}">采集</Button>
+       <Button x:Name="MapTab" Click="SelectTab" Style="{StaticResource Section}">建图</Button>
+       <Button x:Name="InspectTab" Click="SelectTab" Style="{StaticResource Section}">详情</Button>
+       <Button x:Name="ToolsTab" Click="SelectTab" Style="{StaticResource Section}">环境</Button>
+      </UniformGrid>
+     </Border>
+     <Grid Grid.Row="1" x:Name="OverviewPanel" SizeChanged="SidebarSize">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="9"/><RowDefinition Height="Auto"/><RowDefinition Height="9"/><RowDefinition/></Grid.RowDefinitions>
      <Border x:Name="ServiceCard" Style="{StaticResource Card}">
       <StackPanel>
        <Grid>
@@ -288,7 +349,7 @@
        </Button>
       </StackPanel>
      </Border>
-     <Border x:Name="DataCard" Style="{StaticResource Card}" Grid.Row="4" Padding="20,14">
+     <Border x:Name="DataCard" Style="{StaticResource Card}" Grid.Row="4" Padding="17,10">
       <Grid>
        <Grid.RowDefinitions><RowDefinition Height="27"/><RowDefinition Height="6"/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
        <TextBlock Style="{StaticResource Title}">扫描信息</TextBlock>
@@ -307,6 +368,113 @@
        <TextBlock Grid.Row="7" x:Name="Device" MaxWidth="188" TextTrimming="CharacterEllipsis" HorizontalAlignment="Right" VerticalAlignment="Center">—</TextBlock>
       </Grid>
      </Border>
+     </Grid>
+     <ScrollViewer x:Name="CapturePanel" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+      <Border Style="{StaticResource Card}" Padding="17,14">
+       <StackPanel>
+        <DockPanel><Button DockPanel.Dock="Right" x:Name="ReloadDevices" Click="ReloadDevicesClick" Style="{StaticResource Small}">刷新设备</Button>
+         <TextBlock Style="{StaticResource Title}">电脑视频输入</TextBlock></DockPanel>
+        <ComboBox x:Name="SourceList" SelectedIndex="0" Margin="0,12,0,0" SelectionChanged="SourceChanged">
+         <ComboBoxItem>USB 摄像头</ComboBoxItem><ComboBoxItem>接收 RTMP 推流</ComboBoxItem><ComboBoxItem>拉取 RTMP 流</ComboBoxItem>
+        </ComboBox>
+        <StackPanel x:Name="SourceSettings">
+         <StackPanel x:Name="UsbGroup">
+          <TextBlock Style="{StaticResource Field}">视频设备</TextBlock>
+          <ComboBox x:Name="CameraList" ToolTip="允许桌面应用访问摄像头，关闭占用设备的其他程序"/>
+         </StackPanel>
+         <StackPanel x:Name="ListenGroup" Visibility="Collapsed">
+          <TextBlock Style="{StaticResource Field}">接收网卡和端口</TextBlock>
+          <DockPanel>
+           <TextBox DockPanel.Dock="Right" x:Name="StreamPort" Width="75" Text="1935" MaxLength="5" Margin="8,0,0,0" TextChanged="StreamAddressChanged"/>
+           <ComboBox x:Name="HostList" SelectionChanged="StreamAddressChanged"/>
+          </DockPanel>
+          <TextBlock Style="{StaticResource Field}">OBS 服务器  ·  串流密钥 scan</TextBlock>
+          <TextBox x:Name="PublishUrl" IsReadOnly="True" FontSize="12" ToolTip="选中后可按 Ctrl+C 复制"/>
+          <TextBlock Style="{StaticResource Help}">先开始接收，再于 2 分钟内推流。接收端无鉴权，仅在可信局域网使用。</TextBlock>
+         </StackPanel>
+         <StackPanel x:Name="PullGroup" Visibility="Collapsed">
+          <TextBlock Style="{StaticResource Field}">已开播的本机或局域网 RTMP 地址</TextBlock>
+          <TextBox x:Name="PullUrl" MaxLength="1024" IsUndoEnabled="False"/>
+          <TextBlock Style="{StaticResource Help}">例如 rtmp://192.168.1.2/live/camera。不要填密码和私密密钥。</TextBlock>
+         </StackPanel>
+         <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <StackPanel><TextBlock Style="{StaticResource Field}">水平视场角 (°)</TextBlock><TextBox x:Name="FovBox" Text="65" MaxLength="6"/></StackPanel>
+          <StackPanel Grid.Column="2"><TextBlock Style="{StaticResource Field}">采样上限 (fps)</TextBlock><TextBox x:Name="RateBox" Text="10" MaxLength="2"/></StackPanel>
+         </Grid>
+        </StackPanel>
+        <TextBox x:Name="WaitingUrl" Margin="0,10,0,0" IsReadOnly="True" Visibility="Collapsed" ToolTip="按 Ctrl+C 复制 OBS 服务器地址"/>
+        <Border x:Name="InputStage" Height="148" Background="#0F2030" CornerRadius="8" ClipToBounds="True" Margin="0,13,0,0">
+         <Grid><TextBlock x:Name="CaptureHint" Foreground="#BCD3E4" VerticalAlignment="Center" HorizontalAlignment="Center">等待输入画面</TextBlock>
+          <Image x:Name="CaptureImage" Stretch="Uniform"/></Grid>
+        </Border>
+        <TextBlock x:Name="CaptureStats" FontSize="13" Foreground="#006F65" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,9,0,0"/>
+        <Grid Margin="0,10,0,0">
+         <Button x:Name="BeginInput" Style="{StaticResource Primary}" Click="CaptureClick" IsEnabled="False">开始采集</Button>
+         <UniformGrid Columns="2" x:Name="ActiveButtons" Visibility="Collapsed">
+          <Button x:Name="PauseInput" Click="CaptureClick" Margin="0,0,4,0">暂停</Button>
+          <Button x:Name="EndInput" Click="CaptureClick" Margin="4,0,0,0" Style="{StaticResource Danger}">停止并保留模型</Button>
+         </UniformGrid>
+         <Button x:Name="ClearInput" Click="CaptureClick" Style="{StaticResource Danger}" Visibility="Collapsed">清空电脑地图</Button>
+        </Grid>
+        <TextBlock x:Name="InputNote" Style="{StaticResource Help}"/>
+        <Button x:Name="DemoButton" Margin="0,12,0,0" Click="DemoClick" IsEnabled="False">查看模拟场景</Button>
+       </StackPanel>
+      </Border>
+     </ScrollViewer>
+     <ScrollViewer x:Name="MapPanel" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+      <Border Style="{StaticResource Card}">
+       <StackPanel>
+        <TextBlock Style="{StaticResource Title}">重建与范围</TextBlock>
+        <Button x:Name="PresetButton" Margin="0,12,0,0" Click="ShowQuality" IsEnabled="False">选择重建精度</Button>
+        <TextBlock Style="{StaticResource Field}">建图模式</TextBlock>
+        <Button x:Name="LiveButton" Click="MappingClick" IsEnabled="False">开启实时模式</Button>
+        <TextBlock x:Name="LiveHelp" Style="{StaticResource Help}"/>
+        <StackPanel x:Name="RadiusGroup">
+         <TextBlock Style="{StaticResource Field}">实时保留半径</TextBlock>
+         <DockPanel><Button DockPanel.Dock="Right" Margin="8,0,0,0" x:Name="RadiusApply" Height="31" Click="MappingClick">应用</Button>
+          <ComboBox x:Name="LiveList"/></DockPanel>
+        </StackPanel>
+        <TextBlock Style="{StaticResource Field}">采集距离 · 仅影响后续帧</TextBlock>
+        <DockPanel><Button DockPanel.Dock="Right" x:Name="FarApply" Margin="8,0,0,0" Height="31" Click="MappingClick">应用</Button>
+         <ComboBox x:Name="FarList"/></DockPanel>
+        <TextBlock Style="{StaticResource Field}">球形选区 · 预览、后续采集和导出</TextBlock>
+        <DockPanel><Button DockPanel.Dock="Right" x:Name="RegionApply" Margin="8,0,0,0" Height="31" Click="MappingClick">应用</Button>
+         <ComboBox x:Name="RegionList"/></DockPanel>
+        <TextBlock Style="{StaticResource Help}">打开预览，切到自由视角，双击模型选中心后应用半径。恢复全图会显示选区外原有的点。</TextBlock>
+        <Border Style="{StaticResource Inset}"><StackPanel>
+         <TextBlock FontWeight="SemiBold">纹理重建</TextBlock><TextBlock x:Name="SurfaceSummary" Style="{StaticResource Help}"/>
+        </StackPanel></Border>
+       </StackPanel>
+      </Border>
+     </ScrollViewer>
+     <ScrollViewer x:Name="InspectPanel" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+      <Border Style="{StaticResource Card}"><StackPanel>
+       <TextBlock Style="{StaticResource Title}">跟踪与融合</TextBlock>
+       <TextBlock x:Name="InspectSummary" TextWrapping="Wrap" Margin="0,11,0,0" FontSize="13" LineHeight="23"/>
+       <TextBlock Style="{StaticResource Field}">手机网络诊断</TextBlock>
+       <TextBlock x:Name="LinkSummary" Style="{StaticResource Help}"/>
+       <Button x:Name="HealthButton" Click="ShowPair" IsEnabled="False" Margin="0,9,0,0">扫码测试网络</Button>
+       <Button x:Name="RecordButton" Click="RecordMetrics" IsEnabled="False" Margin="0,9,0,0">采集 60 秒诊断数据</Button>
+       <TextBlock x:Name="RecordProgress" Style="{StaticResource Help}">仅导出统计指标，不包含原始图像。</TextBlock>
+      </StackPanel></Border>
+     </ScrollViewer>
+     <ScrollViewer x:Name="ToolsPanel" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+      <Border Style="{StaticResource Card}"><StackPanel>
+       <DockPanel><Button DockPanel.Dock="Right" x:Name="ToolRefresh" Style="{StaticResource Small}" Click="RunTool">检测</Button>
+        <TextBlock Style="{StaticResource Title}">运行环境</TextBlock></DockPanel>
+       <TextBlock x:Name="ToolStatus" FontSize="13" TextWrapping="Wrap" Margin="0,11,0,0" LineHeight="22">正在读取安装状态…</TextBlock>
+       <ProgressBar x:Name="ToolProgress" Visibility="Collapsed" Height="4" Foreground="#068272" Margin="0,8,0,0"/>
+       <Button x:Name="InstallCpu" Style="{StaticResource Primary}" Click="RunTool" Margin="0,14,0,0">安装基础环境和模型</Button>
+       <TextBlock Style="{StaticResource Help}">需要 Python 3.12 和 py 启动器。完成后回到「总览」启动服务。</TextBlock>
+       <Button x:Name="InstallGpu" Click="RunTool" Margin="0,12,0,0">安装 CUDA 加速组件</Button>
+       <TextBlock Style="{StaticResource Help}">可选，下载量约数 GB。安装会更新本目录的依赖，请先停止本目录内的服务。</TextBlock>
+       <Button x:Name="CheckGpu" Click="RunTool" Margin="0,12,0,0">显卡与渲染自检</Button>
+       <Button x:Name="SelectFfmpeg" Click="ImportFfmpeg" Margin="0,10,0,0">选择本机 FFmpeg</Button>
+       <TextBlock Style="{StaticResource Help}">USB 与 RTMP 需支持 DirectShow 和 RTMP 的完整版 ffmpeg.exe。也可使用系统 PATH 中的版本。</TextBlock>
+       <Border Style="{StaticResource Inset}"><TextBlock x:Name="ToolTipLine" TextWrapping="Wrap" LineHeight="20" FontSize="13">任务进度与错误会显示在运行日志中。</TextBlock></Border>
+      </StackPanel></Border>
+     </ScrollViewer>
     </Grid>
    </Grid>
    <DockPanel Grid.Row="2" Margin="23,0">

@@ -215,16 +215,23 @@ class SurfaceFilter:
             self.staging.release()
         self.staging = None
 
-    def associate_map(self, cloud, samples, frame, region):
+    def associate_map(self, cloud, samples, frame, region, *, guard=False):
         rows = cloud.data
-        if os.getenv("RGSCAN_NO_SURFEL") == "1" or not len(rows):
+        if (not guard and os.getenv("RGSCAN_NO_SURFEL") == "1") or not len(rows):
             return samples, 0
         if self.surfel_matcher is None:
             from .surfel_match import SurfelMatcher
 
             self.surfel_matcher = SurfelMatcher(self.ctx)
         return self.surfel_matcher.apply(
-            rows, samples, frame, cloud.voxel, region, cloud.live_radius, cloud=cloud
+            rows,
+            samples,
+            frame,
+            cloud.voxel,
+            region,
+            cloud.live_radius,
+            cloud=cloud,
+            guard=guard,
         )
 
     def apply(

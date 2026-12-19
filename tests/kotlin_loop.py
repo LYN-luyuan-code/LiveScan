@@ -44,6 +44,9 @@ subprocess.run(
         "-classpath",
         cp,
         src / "Packet.kt",
+        src / "Gravity.kt",
+        src / "CameraGeometry.kt",
+        src / "Inertial.kt",
         src / "Link.kt",
         src / "ViewMotion.kt",
         src / "DeviceHistory.kt",
@@ -79,6 +82,8 @@ async def run():
         assert info["frames"] == 9 and info["state"] == "stopped"
         assert info["mode"] == "vision" and info["points"] > 3000
         assert info["gravity_controls"] == 1 and info["level_source"] == "gravity"
+        assert info["imu_controls"] == info["rig_controls"] == 1
+        assert info["front_frames"] == 0 and info["front_state"] == "off"
         assert info["far_m"] == 3 and info["radius_m"] == 0
         assert info["live_radius_m"] == 3 and not info["live_mode"]
         assert info["quality"] == "high" and info["next_quality"] == "ultra"

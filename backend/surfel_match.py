@@ -28,7 +28,7 @@ def project(points, frame):
     return uv, z, valid
 
 
-def numpy_match(rows, samples, frame, voxel, region, live_radius):
+def numpy_match(rows, samples, frame, voxel, region, live_radius, guard=False):
     h, w = frame.depth.shape
     raster = np.full(h * w, NONE, "u4")
     for start in range(0, len(rows), 131072):
@@ -53,6 +53,7 @@ def numpy_match(rows, samples, frame, voxel, region, live_radius):
     tangent_limit = np.minimum(0.035, np.maximum(1.25 * voxel, z / min(frame.kd[:2])))
     depth_limit = np.minimum(0.055, 0.012 + 0.014 * z)
     votes = np.zeros(len(samples), "u1")
+    overlap = np.zeros(len(samples), "u1")
     best = np.full(len(samples), 100, "f")
     nearest = best.copy()
     target = samples[:, :3].copy()
@@ -76,22 +77,28 @@ def numpy_match(rows, samples, frame, voxel, region, live_radius):
             lateral = np.linalg.norm(diff - n * plane[:, None], axis=1)
             distance = np.linalg.norm(diff, axis=1)
             appearance = np.linalg.norm(samples[ids, 3:6] - old[:, 3:6], axis=1)
+            parallel = np.einsum("ij,ij->i", samples[ids, 8:11], n) >= 0.90
+            allowed = np.ones(len(ids), bool)
+            if region:
+                allowed &= np.linalg.norm(old[:, :3] - region[:3], axis=1) <= region[3]
+            if live_radius:
+                allowed &= (
+                    np.linalg.norm(old[:, :3] - frame.translation, axis=1)
+                    <= live_radius
+                )
+            if guard:
+                # A similar plane already occupies this footprint. Keep a distinct
+                # nearer foreground, but never add a second skin behind the old one.
+                same = allowed & parallel & (plane < 0.18)
+                overlap[ids[same]] += 2 if dx == dy == 0 else 1
             consistent = (
                 (np.abs(plane) <= depth_limit[ids])
                 & (lateral <= tangent_limit[ids])
                 & (distance <= depth_limit[ids])
                 & (appearance <= 0.20)
-                & (np.einsum("ij,ij->i", samples[ids, 8:11], n) >= 0.90)
+                & parallel
+                & allowed
             )
-            if region:
-                consistent &= (
-                    np.linalg.norm(old[:, :3] - region[:3], axis=1) <= region[3]
-                )
-            if live_radius:
-                consistent &= (
-                    np.linalg.norm(old[:, :3] - frame.translation, axis=1)
-                    <= live_radius
-                )
             votes[ids[consistent]] += 1
             score = lateral + 0.55 * np.abs(plane) + appearance * 0.016
             take = consistent & (score < best[ids])
@@ -104,7 +111,7 @@ def numpy_match(rows, samples, frame, voxel, region, live_radius):
     matched = (votes >= 2) | ((votes == 1) & (nearest <= 0.65 * voxel))
     samples = samples.copy()
     samples[matched, :3] = target[matched]
-    return samples, int(matched.sum())
+    return samples[matched | (overlap < 2)] if guard else samples, int(matched.sum())
 
 
 class SurfelMatcher:
@@ -148,21 +155,30 @@ class SurfelMatcher:
         return buffer
 
     def apply(
-        self, rows, samples, frame, voxel, region=None, live_radius=0.0, *, cloud=None
+        self,
+        rows,
+        samples,
+        frame,
+        voxel,
+        region=None,
+        live_radius=0.0,
+        *,
+        cloud=None,
+        guard=False,
     ):
         if not len(rows) or not len(samples) or len(rows) > int(ROW_MASK) + 1:
             return samples, 0
         if self.shader:
             try:
                 return self.compute(
-                    rows, samples, frame, voxel, region, live_radius, cloud
+                    rows, samples, frame, voxel, region, live_radius, cloud, guard
                 )
             except Exception:
                 logging.getLogger(__name__).exception(
                     "Map association failed on GL; using NumPy"
                 )
                 self.close()
-        return numpy_match(rows, samples, frame, voxel, region, live_radius)
+        return numpy_match(rows, samples, frame, voxel, region, live_radius, guard)
 
     def sync_map(self, rows, cloud):
         existing = self.buffers.get(9)
@@ -193,14 +209,14 @@ class SurfelMatcher:
             self.uploaded_rows = 0
         self.source = cloud
 
-    def compute(self, rows, samples, frame, voxel, region, live_radius, cloud):
+    def compute(self, rows, samples, frame, voxel, region, live_radius, cloud, guard):
         h, w = frame.depth.shape
         p = self.shader
         self.buffer(13, 4)
         self.sync_map(rows, cloud)
         incoming = self.buffer(10, (len(samples) + 4095) // 4096 * 4096 * 44)
         raster = self.buffer(11, h * w * 4)
-        counter = self.buffer(12, 4)
+        counter = self.buffer(12, 8)
         incoming.write(np.ascontiguousarray(samples, "f"))
         raster.clear(chunk=b"\xff" * 4)
         counter.clear()
@@ -211,6 +227,7 @@ class SurfelMatcher:
             "region": region or (0.0, 0.0, 0.0, 0.0),
             "liveRadius": live_radius,
             "voxel": voxel,
+            "guardOverlap": int(guard),
             "mapCount": len(rows),
             "sampleCount": len(samples),
         }.items():
@@ -222,9 +239,8 @@ class SurfelMatcher:
         p["passKind"].value = 1
         p.run((len(samples) + 255) // 256)
         self.ctx.memory_barrier()
-        matched = int(np.frombuffer(counter.read(), "u4")[0])
-        if not matched:
+        matched, rejected = map(int, np.frombuffer(counter.read(8), "u4"))
+        if not matched and not rejected:
             return samples, 0
-        return np.frombuffer(incoming.read(len(samples) * 44), "f").reshape(
-            -1, 11
-        ).copy(), matched
+        result = np.frombuffer(incoming.read(len(samples) * 44), "f").reshape(-1, 11)
+        return result[result[:, 7] > 0] if rejected else result.copy(), matched

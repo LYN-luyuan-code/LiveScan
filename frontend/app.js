@@ -1,6 +1,7 @@
 const $ = id => document.getElementById(id)
 const img = $('scene')
 const local=['127.0.0.1','localhost'].includes(location.hostname)
+let pcAtOpen=local && new URLSearchParams(location.search).get('input')==='1'
 const pairAtOpen=local && new URLSearchParams(location.search).get('pair')==='1'
 const storageKey='livescan.pairing'
 let key = new URLSearchParams(location.hash.slice(1)).get('key') || sessionStorage.getItem(storageKey) || ''
@@ -100,14 +101,17 @@ async function connect(){
      received=0
      last=now
    }
-   $('status').textContent=s.scanner?'手机已连接':'服务器在线'
+   const computer = s.source==='usb' || s.source==='rtmp'
+   updatePc(s)
+   $('status').textContent=computer?(s.source==='usb'?'USB 摄像头':'RTMP 输入'):s.scanner?'手机已连接':'服务器在线'
    $('phoneState').textContent=s.scanner?'✓ 手机已连接'+(s.state==='scanning'?' · 扫描中':' · 点开始采集'):'等待手机连接'
    if($('pairing').open)showLink()
    $('empty').hidden=s.points>0 || (s.frames>0 && camera==='follow' && s.alignment!=='hold')
    $('save').disabled=!s.points
-   $('hint').textContent=s.frames?'等待有效深度':'等待手机开始扫描'
-   $('tip').textContent=s.frames?'请缓慢平移手机，保持充足光照':'连接同一局域网，在手机端点击开始'
-   $('source').textContent=({demo:'模拟数据',phone:'手机采集',none:'三维视图',loading:'正在模拟'})[s.source]+(camera==='follow'?' · 跟随我':' · 自由视角')
+   updateSurface(s)
+   $('hint').textContent=s.frames?'等待有效深度':computer?'等待视频画面':'等待手机开始扫描'
+   $('tip').textContent=s.frames?'请缓慢平移相机，保持充足光照':computer?'点「电脑输入」检查取景与采集状态':'连接同一局域网，在手机端点击开始'
+   $('source').textContent=s.surface_state==='ready'?'纹理模型 · 精修完成':({demo:'模拟数据',phone:'手机采集',usb:'USB 摄像头',rtmp:'RTMP 采集',none:'三维视图',loading:'正在模拟'})[s.source]+(camera==='follow'?' · 跟随我':' · 自由视角')
    $('state').textContent=({idle:'待机',scanning:'扫描中',paused:'暂停',stopped:'已停止'})[s.state]
    $('count').textContent=s.points.toLocaleString()
    $('capacity').max=s.capacity
@@ -117,9 +121,12 @@ async function connect(){
    $('usage').textContent=(s.radius_m?'全图 '+stored.toLocaleString()+' · ':'地图')+'容量占用 '+(100*stored/s.capacity).toFixed(1)+'%'
    $('usage').title='已使用的地图点数容量，和房间的扫描完成度无关'
    $('capacity').value=stored
-   $('lock').textContent=({none:'等待定位',vision:s.level_source==='gravity'?'视觉定位 · 重力校平':'相机视觉定位',anchor:'锚点定位',features:'特征对齐',legacy:'仅相机位姿',hold:'已暂停融合'})[s.alignment]
-   $('tracking').classList.toggle('warning',s.alignment==='hold')
-   $('guide').textContent=({dark:'光线过暗，可开启手机补光',texture:'纹理不足，请对准有细节的物体',motion:'移动过快，请放慢移动',lost:'请缓慢移回已扫描的区域'})[s.reason] || s.reason || (s.mode==='vision'?'单目估计，尺寸和范围仅供参考':!s.frames?'等待相机画面':s.source==='demo'||s.source==='loading'?'模拟场景仅用于查看':'rgb'===s.mode?'暂无同步深度，请缓慢横移':s.alignment==='legacy'?'旧版相机数据':s.alignment==='anchor'?'由固定锚点保持坐标':'特征残差中位值 '+s.residual_mm+' mm')
+   const rigGuide = {sync:'等待前后摄同步，暂用后摄',calibrating:'缓慢转身，让前摄看到已扫区域',hold:'前摄待定位，请重新对准已扫区域',fused:'双摄已融合 · 前摄累计 '+s.front_frames+' 帧'}[s.front_state]
+   const visual = (s.front_state==='fused'?'双摄融合':s.level_source==='gravity'||s.level_source==='accel'?'视觉定位 · 已校平':'相机视觉定位')+(s.imu_state==='active'?' · IMU 校正':'')
+   $('lock').textContent=s.surface_state==='ready'?'纹理模型已就绪':s.surface_state==='refining'?'正在精修':({none:'等待定位',vision:visual,anchor:'锚点定位',features:'特征对齐',legacy:'仅相机位姿',hold:'已暂停融合'})[s.alignment]
+   const finishing=s.surface_state==='ready'||s.surface_state==='refining'
+   $('tracking').classList.toggle('warning',!finishing && s.alignment==='hold')
+   $('guide').textContent=finishing?(s.surface_state==='ready'?'切到自由视角，双击物体后放大查看':'完成后两端自动更新，请勿重置'):({dark:'光线过暗，可开启手机补光',texture:'纹理不足，请对准有细节的物体',motion:'移动过快，请放慢移动',lost:'请缓慢移回已扫描的区域'})[s.reason] || s.reason || rigGuide || (s.mode==='vision'?'单目估计，尺寸和范围仅供参考':!s.frames?'等待相机画面':s.source==='demo'||s.source==='loading'?'模拟场景仅用于查看':'rgb'===s.mode?'暂无同步深度，请缓慢横移':s.alignment==='legacy'?'旧版相机数据':s.alignment==='anchor'?'由固定锚点保持坐标':'特征残差中位值 '+s.residual_mm+' mm')
    const rows=values=>Object.entries(values).map(([k,v])=>'<dt>'+k+'</dt><dd>'+v+'</dd>').join('')
    $('live').hidden=false
    $('fps').textContent=s.fps+' fps'
@@ -142,7 +149,7 @@ async function connect(){
    $('gpuClean').classList.toggle('enabled',s.gpu_clean===true)
    $('gpuClean').textContent=s.gpu_clean?'GPU 全图复扫已启用':'GPU 全图复扫未启用'
    $('ai').textContent=[s.gpu_filter?'GPU 降噪':'CPU 降噪',s.gpu_order?'GPU 排序':'CPU 排序',s.ai?'CUDA 深度':s.mode==='vision'?'CPU 深度':''].filter(Boolean).join(' · ')
-   $('demo').hidden=s.scanner||s.source==='phone'
+   $('demo').hidden=s.scanner||s.source==='phone'||computer
    $('error').textContent=!s.live_mode&&stored>=s.capacity?'已达地图上限，请导出后重置':''
  }
 }
@@ -194,6 +201,7 @@ function finishSetting(message=''){
  settingPending=null
 }
 function hideSettings(){
+ $('surfacePanel').hidden=true
  finishSetting()
  qualityWarning=''
  $('qualityPanel').hidden=true
@@ -388,12 +396,32 @@ $('login').onsubmit=e=>{
  connect()
 }
 $('demo').onclick=async()=>{const r=await api('demo','POST');if(!r.ok)$('error').textContent=await r.text()}
-$('save').onclick=async()=>{
- const resp=await api('model.ply')
+function updateSurface(s){
+ const active=s.surface_state
+ $('surfacePanel').hidden=!active || active==='off'
+ $('saveMesh').hidden=active!=='ready'
+ if($('surfacePanel').hidden)return
+ const n=s.surface_views
+ const [title,hint]=({
+   collecting:['纹理重建 · '+n+' 个视角','缓慢绕物体移动，回到起点多拍几帧。点「停止」后自动精修。'],
+   refining:['正在精修 · '+n+' 个视角','正在校正轨迹、融合表面和贴图。完成后两端自动切换。'],
+   insufficient:['视角不足','点「开始」继续扫，向侧面移动，再从不同角度拍摄。'],
+   failed:['保留高斯预览','未能生成连续表面。请增加重叠视角后再次停止。'],
+   ready:['纹理模型 · '+(s.surface_triangles??0).toLocaleString()+' 个面',
+     n+' 个视角 · '+s.surface_loops+' 条跨段约束 · '+s.surface_seconds+' 秒。继续扫描前请先导出。']
+ })[active]||['纹理重建','']
+ $('surfaceTitle').textContent=title
+ $('surfaceHint').textContent=hint
+
+}
+$('save').onclick=()=>downloadModel('ply')
+$('saveMesh').onclick=()=>downloadModel('glb')
+async function downloadModel(extension){
+ const resp=await api('model.'+extension)
  if(!resp.ok){$('error').textContent='导出失败，检查模型是否为空';return}
  const a=document.createElement('a')
  a.href=URL.createObjectURL(await resp.blob())
- a.download='scan-'+Date.now()+'.ply'
+ a.download='scan-'+Date.now()+'.'+extension
  a.click()
  setTimeout(()=>URL.revokeObjectURL(a.href),10000)
 }
@@ -552,4 +580,153 @@ img.onwheel=e=>{
  view(camera==='orbit'?{cursor:uv({x:e.clientX,y:e.clientY},frameBox())}:{})
 }
 pickMode(false)
+
+// Local controls use a separate same-origin endpoint. Never store a pull URL.
+const pcModes=[...document.querySelectorAll('#pcModes button')]
+const pcDialog=$('pcDialog')
+let pcKind='usb', pcInfo=null, pcSettings=null, pcBusy=false, pcIssue='', pcPreviewUrl=null, pcLoading=false
+const pcLabels={usb:'USB 摄像头',listen:'RTMP 接收',pull:'RTMP 拉流'}
+const pcPhases={idle:'待机',waiting:'等待视频',running:'采集中',paused:'已暂停入图',stopping:'正在停止',stopped:'已停止',error:'输入中断'}
+const pcActive=()=>['waiting','running','paused','stopping'].includes(pcInfo?.phase)
+async function pcRequest(action,data={}){
+ const response=await fetch('/api/pc-input',{method:'POST',cache:'no-store',
+  headers:{'Content-Type':'application/json','X-Scan-Key':key,'X-Workbench':'local'},
+  body:JSON.stringify({action,...data})})
+ if(!response.ok)throw new Error(response.status===403?'请在电脑本机打开工作台':(await response.text()).slice(0,110))
+ if(action==='preview')return response.status===204?null:response.blob()
+ return response.json()
+}
+function pcPicture(blob){
+ if(pcPreviewUrl)URL.revokeObjectURL(pcPreviewUrl)
+ pcPreviewUrl=null
+ if(blob)$('pcPicture').src=pcPreviewUrl=URL.createObjectURL(blob)
+ else $('pcPicture').removeAttribute('src')
+ $('pcPicture').hidden=!blob
+ $('pcEmpty').hidden=!!blob
+}
+async function previewPc(){
+ if(!pcDialog.open || pcLoading || !pcActive() || document.hidden)return
+ const id=pcInfo.id
+ pcLoading=true
+ try{
+  const frame=await pcRequest('preview',{id})
+  if(pcDialog.open && pcActive() && pcInfo.id===id)pcPicture(frame)
+ }catch{pcPicture(null)}
+ finally{pcLoading=false}
+}
+function showPcAddress(){
+ const host=$('pcHost').value||'127.0.0.1'
+ $('pcAddress').textContent='rtmp://'+host+':'+$('pcPort').value+'/live'
+ $('pcScope').textContent=host==='127.0.0.1'?'仅本机可推流，建议 H.264。':'仅在可信局域网使用。此端口无鉴权，一次只接收一路。'
+}
+function paintPc(){
+ if(!pcInfo || !pcDialog.open)return
+ const active=pcActive(), s=filterStatus
+ const demo=s?.source==='demo'
+ const pcMap=['usb','rtmp'].includes(s?.source)
+ const locked=active || pcBusy
+ const conflict=s?.scanner?'手机正在连接，请先在手机端断开。':
+   s?.source==='phone'?'请先保存手机地图，在手机端手动重置后断开。':
+   s?.source==='loading'?'正在生成模拟场景，请稍候。':
+   demo?'请先清空模拟场景，再选择电脑输入。':
+   pcMap && !active?'已保留电脑地图。导出后可手动清图，再开始其他输入。':''
+ for(const b of pcModes){
+  b.setAttribute('aria-pressed',String(b.dataset.kind===pcKind))
+  b.disabled=locked
+ }
+ $('pcUsb').hidden=pcKind!=='usb'
+ $('pcListen').hidden=pcKind!=='listen'
+ $('pcPull').hidden=pcKind!=='pull'
+ for(const control of $('pcSettings').querySelectorAll('input,select,button'))control.disabled=locked
+ const deviceMissing=pcSettings && pcKind==='usb' && !pcSettings.devices.length
+ $('pcStart').hidden=active||pcMap||demo
+ $('pcStart').disabled=locked || !!conflict || !pcSettings?.ffmpeg || deviceMissing || !s?.frame_versions?.includes(3)
+ $('pcStart').textContent=({usb:'开始采集',listen:'开始接收',pull:'开始拉流'})[pcKind]
+ $('pcPause').textContent=pcInfo.phase==='paused'?'继续建模':'暂停'
+ $('pcPause').hidden=$('pcStop').hidden=!active
+ $('pcPause').disabled=$('pcStop').disabled=pcBusy||pcInfo.phase==='stopping'
+ $('pcClear').hidden=active||(!pcMap&&!demo)||!!s?.scanner
+ $('pcClear').textContent=demo?'清空模拟场景':'清空电脑地图'
+ $('pcClear').disabled=pcBusy
+ $('pcPhase').textContent=(pcLabels[pcInfo.kind]||pcLabels[pcKind])+' · '+(pcPhases[pcInfo.phase]||'待机')
+ $('pcMetrics').textContent=pcInfo.size?pcInfo.size.join(' × ')+' · '+s.frames+' 帧 · 跳过 '+pcInfo.dropped+' 帧':''
+ $('pcNote').textContent=pcIssue || pcInfo.message || conflict ||
+    (!s?.frame_versions?.includes(3)?'请先运行 Start.cmd 安装视觉模型。':
+    !pcSettings?'正在查询视频设备…':!pcSettings.ffmpeg?'找不到 FFmpeg。安装完整版并加入 PATH，或放入 builds 目录，再点刷新。':
+    deviceMissing?'未发现视频设备。请接入 USB 摄像头并刷新。':'')
+ if(!active && pcPreviewUrl)pcPicture(null)
+ showPcAddress()
+}
+function updatePc(s){
+ if(!local || s.pc_controls!==1 || !s.pc_input)return
+ pcInfo=s.pc_input
+ $('pcButton').hidden=false
+ $('pcButton').dataset.active=String(pcActive())
+ $('pcButton').textContent=pcActive()?(pcLabels[pcInfo.kind]+' · '+pcPhases[pcInfo.phase]):'电脑输入'
+ if(pcActive())pcKind=pcInfo.kind
+ if(pcAtOpen){pcAtOpen=false;$('pcButton').click()}
+ paintPc()
+}
+async function pcDevices(){
+ pcIssue=''
+ try {
+  pcSettings=await pcRequest('devices')
+  $('pcDevice').replaceChildren(...pcSettings.devices.map((v,i)=>new Option((i+1)+' · '+v,i)))
+  $('pcHost').replaceChildren(...pcSettings.hosts.map(h=>new Option(h==='127.0.0.1'?'仅本机':h,h)))
+ }catch(e){pcIssue=e.message}
+ paintPc()
+}
+async function pcAction(action){
+ if(pcBusy||!pcInfo)return
+ const data={id:pcInfo.id}
+ if(action==='clear'){
+  data.demo=filterStatus?.source==='demo'
+  if(!confirm(data.demo?'清空模拟场景，准备电脑采集？':'清空当前电脑地图和纹理缓存？请先导出需要保留的模型。'))return
+  data.confirm=true
+ }
+ if(action==='start'){
+  const controls=[$('pcFov'),$('pcFps')]
+  if(pcKind==='listen')controls.push($('pcPort'))
+  if(controls.some(c=>!c.reportValidity()))return
+  Object.assign(data,{kind:pcKind,fov:Number($('pcFov').value),fps:Number($('pcFps').value)})
+  if(pcKind==='usb'){
+   data.device=Number($('pcDevice').value)
+   data.deviceName=pcSettings.devices[data.device]
+  }
+  if(pcKind==='listen')Object.assign(data,{host:$('pcHost').value,port:Number($('pcPort').value)})
+  if(pcKind==='pull')data.url=$('pcUrl').value.trim()
+ }
+ pcBusy=true
+ pcIssue=''
+ paintPc()
+ try{
+  pcInfo=await pcRequest(action,data)
+  if(action==='start')$('pcUrl').value=''
+  const r=await api('status')
+  if(r.ok){filterStatus=await r.json();updatePc(filterStatus)}
+ }catch(e){pcIssue=e.message}
+ finally{pcBusy=false;paintPc()}
+}
+let pcTimer
+$('pcButton').onclick=()=>{
+ if(!local||!pcInfo||pcDialog.open)return
+ pcDialog.showModal()
+ paintPc()
+ if(!pcSettings)pcDevices()
+ previewPc()
+ pcTimer=setInterval(previewPc,330)
+}
+pcDialog.onclose=()=>{
+ clearInterval(pcTimer)
+ pcPicture(null)
+ $('pcUrl').value=''
+ pcIssue=''
+}
+for(const b of pcModes)b.onclick=()=>{pcKind=b.dataset.kind;pcIssue='';paintPc()}
+$('pcRefresh').onclick=pcDevices
+$('pcPort').oninput=$('pcHost').onchange=showPcAddress
+$('pcStart').onclick=()=>pcAction('start')
+$('pcPause').onclick=()=>pcAction(pcInfo.phase==='paused'?'resume':'pause')
+$('pcStop').onclick=()=>pcAction('stop')
+$('pcClear').onclick=()=>pcAction('clear')
 connect()

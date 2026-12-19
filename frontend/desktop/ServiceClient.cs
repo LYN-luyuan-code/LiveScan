@@ -13,16 +13,35 @@ using System.Threading.Tasks;
 namespace LiveScan.Desktop;
 
 internal sealed record HostInfo(string Kind, string Identity, int Pid, string Message, bool Ai);
-internal sealed record DeviceInfo(string? Address, bool Apk);
+internal sealed record LinkStatus(int? ProbeS, int? AppS, string Event);
+internal sealed record DeviceInfo(string? Address, bool Apk, LinkStatus? Link = null);
+internal sealed record CaptureState(long Id, string Kind, string Phase, int[]? Size, int Dropped, string Message)
+{
+    public bool Active => Phase is "waiting" or "running" or "paused" or "stopping";
+}
+internal sealed record CaptureDevices(bool Ffmpeg, string[] Devices, string[] Hosts);
 internal sealed record Pairing(string Key);
 internal sealed record Snapshot(string State, string Source, bool Scanner, int Viewers, int Frames,
     int Points, int MapPoints, int Capacity, double Fps, double ProcessMs, string Mode, string Gpu,
     bool Ai, bool LiveMode, double LiveRadiusM, double? LiveReachM, double FarM, double RadiusM,
     int Integrated, int Rejected, string Alignment, string? Reason, double RssMb, int Version,
     string Type, bool GpuFilter, bool GpuOrder, int QualityControls, string? Quality,
-    string? NextQuality, double VoxelMm, string? LevelSource)
+    string? NextQuality, double VoxelMm, string? LevelSource, string? SurfaceState = null,
+    int SurfaceViews = 0, int SurfaceTriangles = 0, double SurfaceSeconds = 0,
+    string? FrontState = null, int FrontFrames = 0, string? ImuState = null, int PcControls = 0,
+    CaptureState? PcInput = null, int[]? FrameVersions = null, int FilterControls = 0,
+    int LiveControls = 0, int LiveRadiusControls = 0, double[]? LiveRadiusOptionsM = null,
+    int Matches = 0, int Features = 0, double[]? FocalPx = null, int Samples = 0,
+    int Merged = 0, int Filtered = 0, int Pending = 0, int PreviewPoints = 0,
+    int AiMatches = 0, int CoviewMatches = 0, int MapMatches = 0, int LoopEvents = 0,
+    int LoopMergedTotal = 0, int Removed = 0, int Expired = 0,
+    bool DepthPartial = false, bool GpuClean = false, bool NativeFusion = false,
+    bool ObservedSides = false, string? FeatureEngine = null, string? DepthModel = null,
+    double? FrontSkewMs = null, double? ImuCorrectionDeg = null, int RigControls = 0, int ImuControls = 0,
+    double SurfaceMm = 0, int SurfaceLoops = 0)
 {
-    public bool Impact => Scanner || MapPoints > 0 || State == "scanning" || Source == "loading";
+    public bool FromPc => Source is "usb" or "rtmp";
+    public bool Impact => FromPc || Scanner || MapPoints > 0 || State == "scanning" || Source == "loading";
     public bool HasQuality => QualityControls == 1 && VoxelMm > 0 &&
         Preset.Find(Quality) != null && Preset.Find(NextQuality) != null;
 
@@ -32,7 +51,7 @@ internal sealed record Snapshot(string State, string Source, bool Scanner, int V
         (MapPoints > 0) == (previous.MapPoints > 0);
 }
 
-internal sealed class ServiceClient : IDisposable
+internal sealed partial class ServiceClient : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -46,6 +65,7 @@ internal sealed class ServiceClient : IDisposable
     public string Key { get; private set; } = "";
     public int Port { get; }
     public string Url => $"http://127.0.0.1:{Port}/";
+    public bool HasRuntime => File.Exists(python);
     public bool HasModel => File.Exists(Path.Combine(root,"models","indoor-model.onnx")) ||
         File.Exists(Path.Combine(root,"models","indoor-model_fp16.onnx"));
 
@@ -68,7 +88,7 @@ internal sealed class ServiceClient : IDisposable
         bool ai = false, string? identity = null, bool impact = false)
     {
         if (!File.Exists(python))
-            throw new InvalidOperationException("首次使用请在项目目录运行 Start.cmd，完成服务环境安装。");
+            return new("setup", "", 0, "首次使用，请打开「环境」安装依赖和模型。", false);
         var start = new ProcessStartInfo(python)
         {
             WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
@@ -94,7 +114,10 @@ internal sealed class ServiceClient : IDisposable
         var errors = proc.StandardError.ReadToEndAsync(timeout.Token);
         await proc.WaitForExitAsync(timeout.Token);
         await errors;
-        return JsonSerializer.Deserialize<HostInfo>(await output, Json) ?? throw new IOException();
+        string answer = await output;
+        if (verb == "probe" && proc.ExitCode != 0 && string.IsNullOrWhiteSpace(answer))
+            return new("setup", "", 0, "本机依赖未就绪，请在环境页检查或修复。", false);
+        return JsonSerializer.Deserialize<HostInfo>(answer, Json) ?? throw new IOException();
     }
 
     public void Forget()
@@ -157,6 +180,14 @@ internal sealed class ServiceClient : IDisposable
         if (host.Kind != "owned" || host.Identity != connectedIdentity || Key.Length == 0 ||
             !expected.HasQuality || expected.Source == "loading" || Preset.Find(preset) == null ||
             preset == expected.NextQuality) return false;
+        return await SendSetting(host, new { type = "quality", preset },
+            s => s.SameChoice(expected), s => s.NextQuality == preset, cancel);
+    }
+
+    public async Task<bool> SendSetting(HostInfo host, object command, Func<Snapshot, bool> current,
+        Func<Snapshot, bool> applied, CancellationToken cancel)
+    {
+        if (host.Kind != "owned" || host.Identity != connectedIdentity || Key.Length == 0) return false;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(TimeSpan.FromSeconds(6));
         var token = timeout.Token;
@@ -180,25 +211,25 @@ internal sealed class ServiceClient : IDisposable
                 } while (!chunk.EndOfMessage);
                 if (chunk.MessageType == WebSocketMessageType.Binary) continue;
                 var reply = JsonSerializer.Deserialize<Snapshot>(buffer.AsSpan(0, used), Json);
-                if (reply is not { Type: "status", Version: 1, HasQuality: true }) throw new InvalidDataException();
+                if (reply is not { Type: "status", Version: 1 }) throw new InvalidDataException();
                 return reply;
             }
         }
 
-        if (!(await ReadStatus()).SameChoice(expected)) return false;
-        var message = JsonSerializer.SerializeToUtf8Bytes(new { type = "quality", preset });
+        if (!current(await ReadStatus())) return false;
+        var message = JsonSerializer.SerializeToUtf8Bytes(command);
         await socket.SendAsync(message.AsMemory(), WebSocketMessageType.Text, true, token);
         // A periodic status may already be in flight when we send the command.
         Snapshot result;
         do { result = await ReadStatus(); }
-        while (result.NextQuality != preset && result.SameChoice(expected));
+        while (!applied(result) && current(result));
         await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", token);
-        return result.NextQuality == preset;
+        return applied(result);
     }
 
-    public async Task<byte[]> Qr(CancellationToken cancel)
+    public async Task<byte[]> Qr(CancellationToken cancel, bool health = false)
     {
-        using var resp = await Get("api/install-qr", cancel);
+        using var resp = await Get(health ? "api/install-qr?mode=health" : "api/install-qr", cancel);
         if (resp.Content.Headers.ContentType?.MediaType != "image/png") throw new IOException();
         return await resp.Content.ReadAsByteArrayAsync(cancel);
     }
@@ -209,7 +240,10 @@ internal sealed class ServiceClient : IDisposable
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".part";
         try
         {
-            using var resp = await Get("api/model.ply", cancel, true);
+            bool textured = Path.GetExtension(path).Equals(".glb", StringComparison.OrdinalIgnoreCase);
+            using var resp = await Get(textured ? "api/model.glb" : "api/model.ply", cancel, true);
+            if (textured && resp.Content.Headers.ContentType?.MediaType != "model/gltf-binary")
+                throw new IOException();
             await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write,
                              FileShare.None, 131072, true))
             {

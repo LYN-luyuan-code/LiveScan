@@ -5,14 +5,14 @@ layout(local_size_x=256) in;
 layout(std430, binding=9) buffer MapRows { float mapRows[]; };
 layout(std430, binding=10) buffer Incoming { float samples[]; };
 layout(std430, binding=11) buffer Raster { uint raster[]; };
-layout(std430, binding=12) buffer Counter { uint matched; };
+layout(std430, binding=12) buffer Counter { uint matched, rejected; };
 layout(std430, binding=13) readonly buffer Updates { uint updates[]; };
 uniform ivec2 dims;
 uniform vec4 kd, region;
 uniform vec3 eye;
 uniform mat3 rotation;
 uniform float voxel, liveRadius;
-uniform int passKind, mapCount, sampleCount, updateCount;
+uniform int guardOverlap, passKind, mapCount, sampleCount, updateCount;
 const uint NONE = 0xffffffffu;
 const uint ROW_MASK = 0x3fffffu;
 
@@ -57,7 +57,7 @@ void main() {
     if(length(normal)<.7 || !projectPoint(p,uv,z))return;
     float tangentLimit=min(.035,max(1.25*voxel,1.0*z/min(kd.x,kd.y)));
     float depthLimit=min(.055,.012+.014*z);
-    float best=100., nearest=100.; vec3 target=p; int votes=0;
+    float best=100., nearest=100.; vec3 target=p; int votes=0, overlap=0;
     for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
         ivec2 xy=uv+ivec2(dx,dy);
         if(any(lessThan(xy,ivec2(0))) || any(greaterThanEqual(xy,dims)))continue;
@@ -68,8 +68,10 @@ void main() {
         vec3 diff=p-old;
         float plane=dot(diff,n), lateral=length(diff-n*plane), distance3=length(diff);
         float appearance=length(color-vec3(mapRows[j+3],mapRows[j+4],mapRows[j+5]));
+        if(dot(normal,n)<.90 || !allowed(old))continue;
+        if(guardOverlap!=0 && plane<.18)overlap+=(dx==0 && dy==0)?2:1;
         if(abs(plane)>depthLimit || lateral>tangentLimit || distance3>depthLimit ||
-           dot(normal,n)<.90 || appearance>.20 || !allowed(old))continue;
+           appearance>.20)continue;
         votes++;
         float score=lateral+.55*abs(plane)+appearance*.016;
         if(score<best){best=score; nearest=distance3; target=old;}
@@ -77,5 +79,8 @@ void main() {
     if(votes>=2 || (votes==1 && nearest<=voxel*.65)){
         samples[i]=target.x; samples[i+1]=target.y; samples[i+2]=target.z;
         atomicAdd(matched,1u);
+    }else if(overlap>=2){
+        samples[i+7]=0.;
+        atomicAdd(rejected,1u);
     }
 }

@@ -125,6 +125,8 @@ def test_replaced_process_cancelled(process, monkeypatch):
         {"map_points": 1},
         {"state": "scanning"},
         {"source": "loading"},
+        {"source": "usb", "state": "paused"},
+        {"source": "rtmp", "state": "paused"},
     ],
 )
 def test_impact_needs_confirmation(process, monkeypatch, impact):

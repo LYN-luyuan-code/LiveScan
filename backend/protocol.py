@@ -1,3 +1,4 @@
+import base64
 import io
 import struct
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ class Frame:
     depth_time: int = 0
     rgb_time: int = 0
     gravity_up: np.ndarray | None = None
+    acceleration: np.ndarray | None = None
 
 
 def gravity_reference(command):
@@ -203,3 +205,50 @@ def decode(packet):
         dt,
         rt,
     )
+
+
+def capture_reference(cmd, seq, rear):
+    """Consume a single optional sidecar. A bad auxiliary image is never a primary."""
+    if (
+        not isinstance(cmd, dict)
+        or cmd.get("type") != "capture"
+        or rear.mode != "vision"
+        or type(cmd.get("seq")) is not int
+        or type(cmd.get("time_ns")) is not int
+        or (cmd["seq"], cmd["time_ns"]) != (seq, rear.time)
+    ):
+        return None, None
+    hint = gravity_reference(cmd)
+    if hint:
+        rear.gravity_up = hint[2]
+    stamp, a = cmd.get("imu_time_ns"), cmd.get("accel")
+    if (
+        type(stamp) is int
+        and stamp > 0
+        and abs(stamp - rear.time) <= 50_000_000
+        and isinstance(a, list)
+        and len(a) == 3
+        and all(type(x) in (int, float) and -10.25 <= x <= 10.25 for x in a)
+        and 9.35 <= np.linalg.norm(a) <= 10.25
+    ):
+        rear.acceleration = np.asarray(a, "f")
+    pair, image = cmd.get("pair"), cmd.get("front")
+    if type(pair) is not int or not 0 < pair < 2**63:
+        return None, None
+    if not isinstance(image, str) or len(image) > 4 * ((2**20 + 2) // 3):
+        return pair, None
+    try:
+        raw = base64.b64decode(image, validate=True)
+        if not RGB_HEADER.size < len(raw) <= 2**20:
+            return pair, None
+        magic, n, ts, w, h = RGB_HEADER.unpack_from(raw)[:5]
+        if (
+            magic != b"RGS3"
+            or n != seq
+            or abs(ts - rear.time) > 20_000_000
+            or max(w, h) > 1920
+        ):
+            return pair, None
+        return pair, decode_rgb(raw)[1]
+    except (ValueError, OSError, Image.DecompressionBombError):
+        return pair, None

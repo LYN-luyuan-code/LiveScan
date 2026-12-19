@@ -29,6 +29,7 @@ public partial class MainWindow
         QualityPanel.Visibility = Visibility.Collapsed;
         qualityDialog = null;
         question = null;
+        approved = null;
     }
 
     private void DismissClick(object sender, RoutedEventArgs e) => HideDialog();
@@ -40,7 +41,7 @@ public partial class MainWindow
         question = new(host.Identity, restart, status.Impact, status.Ai, status.Scanner, status.MapPoints > 0);
         string action = restart ? "重启" : "停止";
         DialogTitle.Text = action + "本机服务？";
-        string mobile = status.Scanner ? "手机已连接，操作会中断上传。" : "手机当前未连接。";
+        string mobile = status.FromPc ? "当前使用电脑视频输入，操作会关闭采集。" : status.Scanner ? "手机已连接，操作会中断上传。" : "手机当前未连接。";
         string map = status.MapPoints > 0 ? $"内存中有 {status.MapPoints:N0} 个点，未导出的模型会丢失。" : "内存中暂无地图。";
         string after = restart ? "服务将以当前启动模式重新启动，扫描范围恢复默认。" : "停止后可随时重新启动服务。";
         DialogText.Text = $"{mobile}\n{map}\n{after}";
@@ -53,18 +54,21 @@ public partial class MainWindow
     private async void ApproveClick(object sender, RoutedEventArgs e)
     {
         var decision = question;
+        var action = approved;
         HideDialog();
+        if (action != null) { await action(); return; }
         if (decision != null) await ChangeAsync(decision, decision.Ai);
     }
 
     private async void StartClick(object sender, RoutedEventArgs e)
     {
-        if (host?.Kind == "offline") await ChangeAsync(null, AiOption.IsChecked == true);
+        if (host?.Kind == "setup") { SwitchSection(ToolsTab); return; }
+        if (!toolBusy && host?.Kind == "offline") await ChangeAsync(null, AiOption.IsChecked == true);
     }
 
     private async Task ChangeAsync(Question? decision, bool ai)
     {
-        if (changing || exporting || lifetime.IsCancellationRequested) return;
+        if (changing || exporting || installing || lifetime.IsCancellationRequested) return;
         changing = true;
         Shell.Children[0].IsEnabled = false;
         await serial.WaitAsync();
