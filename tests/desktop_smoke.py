@@ -33,6 +33,12 @@ def prepare(work, env):
         target.parent.mkdir(exist_ok=True)
         shutil.copyfile(ROOT / item, target)
     (work / "builds").mkdir()
+    # Exercise the production RGB-only startup using locally verified weights.
+    # The temporary checkout never downloads or writes to the real map.
+    model = ROOT / "models/indoor-model.onnx"
+    if model.is_file():
+        (work / "models").mkdir()
+        shutil.copyfile(model, work / "models" / model.name)
     # Exercise the QR UI without binding a LAN interface or reusing a real APK.
     # Only the disposable copy advertises a test address on loopback.
     script = work / "backend/server.py"

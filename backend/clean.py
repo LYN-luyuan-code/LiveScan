@@ -164,6 +164,7 @@ class SurfaceFilter:
         self.staging = None
         self.window = None
         self.history = {}
+        self.surfel_matcher = None
         self.profile = PROFILES["balanced"]
         if (
             gpu
@@ -189,12 +190,17 @@ class SurfaceFilter:
 
     def close(self):
         self.reset()
+        if self.surfel_matcher:
+            self.surfel_matcher.close()
+            self.surfel_matcher = None
         if self.ctx:
             self.ctx.release()
             self.ctx = None
 
     def reset(self):
         self.history.clear()
+        if self.surfel_matcher:
+            self.surfel_matcher.reset()
         if self.window:
             self.window.close()
             self.window = None
@@ -208,6 +214,18 @@ class SurfaceFilter:
         if self.staging:
             self.staging.release()
         self.staging = None
+
+    def associate_map(self, cloud, samples, frame, region):
+        rows = cloud.data
+        if os.getenv("RGSCAN_NO_SURFEL") == "1" or not len(rows):
+            return samples, 0
+        if self.surfel_matcher is None:
+            from .surfel_match import SurfelMatcher
+
+            self.surfel_matcher = SurfelMatcher(self.ctx)
+        return self.surfel_matcher.apply(
+            rows, samples, frame, cloud.voxel, region, cloud.live_radius, cloud=cloud
+        )
 
     def apply(
         self,

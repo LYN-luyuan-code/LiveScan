@@ -2,7 +2,7 @@ package lan.rgs
 
 import android.content.Context
 import android.graphics.Color
-import android.opengl.GLSurfaceView
+import android.view.TextureView
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -12,7 +12,7 @@ import android.widget.TextView
 
 class LiveStage(
     context: Context,
-    private val preview: GLSurfaceView,
+    private val preview: TextureView,
     model: ImageView
 ) : ViewGroup(context) {
     private val gap = (resources.displayMetrics.density * 6).toInt()

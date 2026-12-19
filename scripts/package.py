@@ -11,10 +11,10 @@ parser.add_argument("--desktop", action="store_true", help="Bundle the built WPF
 desktop = parser.parse_args().desktop
 name = "LiveScan-Desktop.zip" if desktop else "LiveScan-Windows-Android.zip"
 program = (
-    "builds/desktop/2.0/LiveScan.exe",
-    "builds/desktop/2.0/LiveScan.dll",
-    "builds/desktop/2.0/LiveScan.deps.json",
-    "builds/desktop/2.0/LiveScan.runtimeconfig.json",
+    "builds/desktop/3.3/LiveScan.exe",
+    "builds/desktop/3.3/LiveScan.dll",
+    "builds/desktop/3.3/LiveScan.deps.json",
+    "builds/desktop/3.3/LiveScan.runtimeconfig.json",
 )
 with ZipFile(out / name, "w", compression=ZIP_DEFLATED) as archive:
     for item in (
@@ -55,7 +55,6 @@ with ZipFile(out / name, "w", compression=ZIP_DEFLATED) as archive:
         "android/settings.gradle",
         "android/gradle.properties",
         "android/build.ps1",
-        "android/CaptureBench.java",
         "android/README.md",
     ):
         entry = root / item

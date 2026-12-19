@@ -19,6 +19,8 @@ class LinkTest {
     private val key = UUID.randomUUID().toString().replace("-","").take(10)
     private val messages = LinkedBlockingQueue<String>()
     private val pictures = LinkedBlockingQueue<ByteString>()
+    private var gravityOffer: Any? = null
+    private val order = LinkedBlockingQueue<String>()
     private val packets = LinkedBlockingQueue<ByteString>()
     private val views = LinkedBlockingQueue<String>()
     private val link = Link { pictures.offer(it) }
@@ -30,7 +32,8 @@ class LinkTest {
     @Volatile private var lostReset = false
     @Volatile private var demo = false
     private var port = 0
-    @Volatile private var extended = false
+    @Volatile private var initialView = false
+    @Volatile private var offer = "[1,2,3]"
     @Volatile private var controls = false
     @Volatile private var filters = false
     @Volatile private var live: Boolean? = null
@@ -44,7 +47,9 @@ class LinkTest {
     private fun status(state: String) = JSONObject().put("type","status").put("version",1)
         .put("source",if (demo) "demo" else if (stored) "phone" else "none").put("frames",if (stored) 1 else 0)
         .put("state",state).apply {
-            if (extended) put("frame_versions",org.json.JSONArray().put(1).put(2))
+            put("frame_versions",org.json.JSONArray(offer))
+            gravityOffer?.let { put("gravity_controls",it) }
+            if (stored) put("frame_version",3).put("mode","vision")
             if (controls) put("view_controls",2)
             live?.let { put("live_controls",1).put("live_mode",it) }
             radius?.let { put("live_radius_controls",1).put("live_radius_m",it) }
@@ -57,7 +62,9 @@ class LinkTest {
     private fun socket(scan: Boolean) = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             if (scan) upload = webSocket else viewer = webSocket
-            webSocket.send(status("idle"))
+            val initial=JSONObject(status("idle"))
+            if (!scan) initial.put("gravity_controls",1)
+            webSocket.send(initial.toString())
             if (!scan) webSocket.send(jpeg().toByteString())
         }
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -66,6 +73,10 @@ class LinkTest {
                 return
             }
             val cmd = JSONObject(text).getString("type")
+            if (cmd == "gravity") {
+                order.add(text)
+                return
+            }
             messages.add(cmd)
             if (cmd == "reset" && lostReset) {
                 webSocket.close(1000,null)
@@ -77,6 +88,7 @@ class LinkTest {
         }
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
             stored = true
+            order.add("binary")
             packets.add(bytes)
         }
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -101,6 +113,7 @@ class LinkTest {
             server.start(java.net.InetAddress.getByName("127.0.0.1"),0)
             try {
                 port = server.port
+                if (initialView) link.setView(0f,0f,1.4f)
                 link.connect("127.0.0.1",port,key) { successes.offer(it) }
                 test()
             } finally {
@@ -127,19 +140,18 @@ class LinkTest {
         until { views.isNotEmpty() }
         val camera = JSONObject(views.poll()!!)
         assertEquals("view",camera.getString("type"))
-        assertFalse(camera.has("camera"))
-        assertEquals(1,link.frameVersion())
-        assertEquals(89,camera.getInt("pitch"))
+        assertEquals("follow",camera.getString("camera"))
+        assertEquals(3,link.frameVersion())
+        assertEquals(60,camera.getInt("pitch"))
         assertEquals(6,camera.getInt("zoom"))
         val token = link.ticket()!!
         link.send(token,sample(2),jpeg())
-        assertNull(link.ticket())
         val data = packets.poll(3,TimeUnit.SECONDS)!!.toByteArray()
         val seq = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).getInt(4)
         assertArrayEquals(sample(2).encode(1,jpeg()),data)
         upload!!.send(JSONObject().put("type","ack").put("seq",seq).toString())
         until { link.ticket() != null }
-        link.send(token,sample(1),jpeg())
+        link.send(token,sample(3),jpeg())
         assertNotNull(packets.poll(3,TimeUnit.SECONDS))
         upload!!.send(JSONObject().put("type","error").put("message","test").toString())
         until { link.ticket() != null }
@@ -184,7 +196,7 @@ class LinkTest {
     }
 
     @Test fun controlsAreOneShotAndNeverReplayed() {
-        extended = true
+        initialView = true
         controls = true
         withServer {
             assertEquals("follow",nextView().getString("camera"))
@@ -218,8 +230,8 @@ class LinkTest {
         }
     }
 
-    @Test fun olderRgs2KeepsAbsoluteViewOnly() {
-        extended = true
+    @Test fun missingViewControlsKeepsAbsoluteViewOnly() {
+        initialView = true
         withServer {
             nextView()
             assertFalse(link.viewControls())
@@ -232,7 +244,7 @@ class LinkTest {
     }
 
     @Test fun filterCapabilityRequiredAndGesturesCoalesced() {
-        extended = true
+        initialView = true
         controls = true
         withServer {
             nextView()
@@ -252,7 +264,7 @@ class LinkTest {
     }
 
     @Test fun rangeConfirmedOnlyByStatusAndNoReplay() {
-        extended = true
+        initialView = true
         controls = true
         filters = true
         withServer {
@@ -310,20 +322,20 @@ class LinkTest {
         }
     }
 
-    @Test fun rgs2FeedbackReconnectAndReset() {
-        extended = true
+    @Test fun visionFeedbackReconnectAndReset() {
+        initialView = true
         withServer {
             link.command("start")
             until { link.ticket() != null && views.isNotEmpty() }
             assertEquals("start",messages.poll())
             val generation = link.mapGeneration()
-            assertEquals(2,link.frameVersion())
+            assertEquals(3,link.frameVersion())
             assertEquals("follow",JSONObject(views.poll()!!).getString("camera"))
             link.setView(25f,4f,2f,false)
             until { views.isNotEmpty() }
             assertEquals("orbit",JSONObject(views.poll()!!).getString("camera"))
             val token = link.ticket()!!
-            val f = anchored()
+            val f = sample()
             link.send(token,f,jpeg())
             link.send(token,f.copy(time=f.time+1),jpeg())
             assertNull(link.ticket())
@@ -332,14 +344,14 @@ class LinkTest {
             val old = upload!!
             old.send(JSONObject().put("type","ack").put("seq",1).put("alignment","hold")
                 .put("matches",8).put("reason","motion").toString())
-            until { link.ticket() != null && link.alignmentText().contains("拒融 · motion") }
+            until { link.ticket() != null && link.alignmentText().contains("运动过快") }
             assertTrue(link.alignmentText().contains("匹配 8"))
             old.close(1000,null)
             until { upload !== old && link.ticket() != null }
             assertEquals("start",messages.poll())
             assertEquals(generation,link.mapGeneration())
-            val other = f.copy(anchor=f.anchor!!.copy(id=88))
-            link.send(link.ticket()!!,other,jpeg())
+            val other = f.copy(time=f.time+2)
+            link.send(link.ticket()!!,f,jpeg())
             assertNull(packets.poll(100,TimeUnit.MILLISECONDS))
             link.command("reset")
             link.command("start")
@@ -476,9 +488,9 @@ class LinkTest {
         assertTrue(views.isEmpty())
     }
 
-    @Test fun switchBothWaysWithoutResetOrAnchorChange() {
+    @Test fun switchBothWaysWithoutResetOrRestart() {
         live = false
-        extended = true
+        initialView = true
         withServer {
             link.command("start")
             until { link.ticket() != null && link.liveMode() == false }
@@ -486,7 +498,7 @@ class LinkTest {
             assertEquals("view",nextView().getString("type"))
             val generation = link.mapGeneration()
             val token = link.ticket()!!
-            link.send(token,anchored(),jpeg())
+            link.send(token,sample(),jpeg())
             assertNotNull(packets.poll(3,TimeUnit.SECONDS))
             upload!!.send(JSONObject().put("type","ack").put("seq",1).toString())
             val ws = viewer!!
@@ -521,7 +533,7 @@ class LinkTest {
     }
 
     @Test fun desktopSwitchUpdatesModeAndInvalidatesConfirmationAndPick() {
-        extended = true
+        initialView = true
         controls = true
         filters = true
         live = false
@@ -738,7 +750,7 @@ class LinkTest {
     }
 
     @Test fun followDragStaysRelativeAndNeverSendsOrbitCommands() {
-        extended = true
+        initialView = true
         controls = true
         withServer {
             nextView()
@@ -994,6 +1006,130 @@ class LinkTest {
             assertEquals("balanced",link.nextQuality())
             assertTrue(views.isEmpty())
             assertTrue(messages.isEmpty())
+        }
+    }
+
+    @Test fun legacyServerNeverReceivesFramesOrScanCommands() {
+        offer = "[1,2]"
+        withServer {
+            link.command("start")
+            until { !link.isActive() }
+            assertTrue(link.summary().contains("升级"))
+            assertNull(link.ticket())
+            assertTrue(successes.isEmpty())
+            assertTrue(messages.isEmpty())
+            assertTrue(packets.isEmpty())
+        }
+    }
+
+    @Test fun trackingHoldStillAllowsFramesAndKeepsMap() = withServer {
+        link.command("start")
+        until { link.ticket() != null && link.viewSupport() != null }
+        val generation = link.mapGeneration()
+        assertEquals("start",messages.remove())
+        val reasons = listOf("dark" to "光线不足","texture" to "纹理不足","lost" to "定位丢失","" to "视觉定位")
+        for ((i,pair) in reasons.withIndex()) {
+            link.send(link.ticket()!!,sample(i),jpeg())
+            val bytes = packets.poll(3,TimeUnit.SECONDS)!!.toByteArray()
+            assertEquals("RGS3",String(bytes,0,4,Charsets.US_ASCII))
+            val seq = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(4)
+            upload!!.send(JSONObject().put("type","ack").put("seq",seq).put("mode","vision")
+                .put("alignment",if (pair.first.isEmpty()) "vision" else "hold")
+                .put("reason",pair.first).toString())
+            until { link.alignmentText().contains(pair.second) }
+            assertEquals(generation,link.mapGeneration())
+            assertTrue(messages.isEmpty())
+        }
+    }
+
+    @Test fun switchLensOnlyWhenIdleAndDrained() = withServer {
+        assertTrue(link.canChangeLens())
+        link.command("start")
+        assertFalse(link.canChangeLens())
+        until { link.ticket() != null }
+        val before = link.ticket()!!
+        link.send(before,sample(),jpeg())
+        assertNotNull(packets.poll(2,TimeUnit.SECONDS))
+        link.command("pause")
+        assertFalse(link.canChangeLens())
+        upload!!.send(JSONObject().put("type","ack").put("seq",1).toString())
+        until { link.canChangeLens() }
+        link.command("start")
+        until { link.ticket() != null }
+        link.send(before,sample(1),jpeg())
+        val switched=sample(2).copy(lens=Lens(900f,901f,241f,315f))
+        link.send(link.ticket()!!,switched,jpeg())
+        assertArrayEquals(switched.encode(2,jpeg()),packets.poll(2,TimeUnit.SECONDS)!!.toByteArray())
+        assertEquals(listOf("start","pause","start"),messages.toList())
+    }
+
+    @Test fun gravityNegotiatedOnlyOnScanAndOnlyUntilFirstVision() {
+        gravityOffer=1
+        withServer {
+            link.command("start")
+            until { link.ticket() != null && link.wantsGravity() }
+            val up=floatArrayOf(0f,-1f,0f)
+            fun frame(i:Int,send:Boolean,alignment:String,v:FloatArray?=up) {
+                val image=sample(i)
+                link.send(link.ticket()!!,image,jpeg(),v)
+                if (send) {
+                    val g=JSONObject(order.poll(2,TimeUnit.SECONDS)!!)
+                    assertEquals(setOf("type","seq","time_ns","up"),g.keySet())
+                    assertEquals("gravity",g.getString("type"))
+                    assertEquals(i+1,g.getInt("seq"))
+                    assertEquals(image.time,g.getLong("time_ns"))
+                    assertEquals(-1.0,g.getJSONArray("up").getDouble(1),.00001)
+                }
+                assertEquals("binary",order.poll(2,TimeUnit.SECONDS))
+                assertArrayEquals(image.encode(i+1,jpeg()),packets.poll(2,TimeUnit.SECONDS)!!.toByteArray())
+                upload!!.send(JSONObject().put("type","ack").put("seq",i+1)
+                    .put("alignment",alignment).put("matches",i+10).toString())
+                until { link.alignmentText().contains("匹配 ${i+10}") }
+            }
+            frame(0,false,"hold",null)
+            frame(1,false,"hold",floatArrayOf(Float.NaN,0f,0f))
+            frame(2,false,"hold",floatArrayOf(0f,0f,1.1f))
+            frame(3,true,"hold")
+            frame(4,true,"vision")
+            assertFalse(link.wantsGravity())
+            frame(5,false,"hold")
+            link.command("reset")
+            until { link.summary().contains("待机") }
+            link.command("start")
+            until { link.ticket()!=null && link.wantsGravity() }
+            frame(6,true,"vision")
+        }
+    }
+
+    @Test fun viewCannotEnableGravityOnLegacyScan() = withServer {
+        link.command("start")
+        until { link.ticket()!=null && link.viewSupport()!=null }
+        assertFalse(link.wantsGravity())
+        link.send(link.ticket()!!,sample(),jpeg(),floatArrayOf(0f,-1f,0f))
+        assertEquals("binary",order.poll(2,TimeUnit.SECONDS))
+    }
+
+    @Test fun gravityRefusesStringFlag() {
+        gravityOffer="1"
+        withServer {
+            link.command("start")
+            until { link.ticket()!=null }
+            assertFalse(link.wantsGravity())
+        }
+    }
+
+    @Test fun levelLabelComesOnlyFromComputer() = withServer {
+        link.command("start")
+        until { link.ticket()!=null }
+        for ((i,source) in listOf("gravity","camera",null,"unknown").withIndex()) {
+            link.send(link.ticket()!!,sample(i),jpeg())
+            assertNotNull(packets.poll(2,TimeUnit.SECONDS))
+            upload!!.send(JSONObject().put("type","ack").put("seq",i+1)
+                .put("alignment","vision").put("matches",21+i).put("level_source",source).toString())
+            until { link.alignmentText().contains("匹配 ${21+i}") }
+            assertEquals(source=="gravity",link.alignmentText().contains("重力校平"))
+            assertEquals(source=="camera",link.alignmentText().contains("首帧方向"))
+            assertTrue(link.alignmentText().contains("视觉定位"))
         }
     }
 }

@@ -109,7 +109,7 @@ public partial class MainWindow
     {
         string note = previewMessage;
         if (note == "" && status?.Points == 0)
-            note = status.MapPoints > 0 ? "选区内暂无模型" : status.Scanner ? "等待手机上传有效深度…" : "等待手机开始扫描";
+            note = status.MapPoints > 0 ? "选区内暂无模型" : status.Scanner ? "等待手机上传画面…" : "等待手机开始扫描";
         PreviewText.Text = note;
         PreviewNote.Visibility = ShowIf(Frame.Visibility == Visibility.Visible && note.Length != 0);
     }

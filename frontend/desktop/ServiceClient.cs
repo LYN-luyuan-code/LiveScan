@@ -20,7 +20,7 @@ internal sealed record Snapshot(string State, string Source, bool Scanner, int V
     bool Ai, bool LiveMode, double LiveRadiusM, double? LiveReachM, double FarM, double RadiusM,
     int Integrated, int Rejected, string Alignment, string? Reason, double RssMb, int Version,
     string Type, bool GpuFilter, bool GpuOrder, int QualityControls, string? Quality,
-    string? NextQuality, double VoxelMm)
+    string? NextQuality, double VoxelMm, string? LevelSource)
 {
     public bool Impact => Scanner || MapPoints > 0 || State == "scanning" || Source == "loading";
     public bool HasQuality => QualityControls == 1 && VoxelMm > 0 &&
@@ -46,8 +46,8 @@ internal sealed class ServiceClient : IDisposable
     public string Key { get; private set; } = "";
     public int Port { get; }
     public string Url => $"http://127.0.0.1:{Port}/";
-    public bool HasModel => File.Exists(Path.Combine(root,"models","depth.onnx")) ||
-        File.Exists(Path.Combine(root,"models","depth-fp16.onnx"));
+    public bool HasModel => File.Exists(Path.Combine(root,"models","indoor-model.onnx")) ||
+        File.Exists(Path.Combine(root,"models","indoor-model_fp16.onnx"));
 
     public ServiceClient(string root, int port)
     {

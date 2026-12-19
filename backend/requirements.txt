@@ -4,3 +4,4 @@ aiohttp>=3.11,<4
 psutil>=6,<9
 moderngl>=5.12,<6
 qrcode>=8,<9
+opencv-python-headless==4.13.0.92

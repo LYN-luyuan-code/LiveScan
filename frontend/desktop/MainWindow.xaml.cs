@@ -135,7 +135,7 @@ public partial class MainWindow : Window
                 if (kind == "offline" && startingUntil != default && now > startingUntil)
                 {
                     startingUntil = default;
-                    Notify("启动未完成，请检查依赖或关闭 CUDA 深度辅助后重试。", true);
+                    Notify("启动未完成，请检查依赖或关闭 CUDA 深度加速后重试。", true);
                 }
                 Offline(kind, host?.Message ?? "正在核实服务状态");
             }
@@ -206,7 +206,7 @@ public partial class MainWindow : Window
         Trend.Points = new PointCollection();
         ((ScaleTransform)Usage.RenderTransform).ScaleX = 0;
         if (DateTime.UtcNow > noteUntil)
-            Footer.Text = offline && !service.HasModel ? "未找到深度模型，可使用标准模式启动。" : message;
+            Footer.Text = offline && !service.HasModel ? "请先运行 Start.cmd 下载相机深度模型。" : message;
     }
 
     private void Online(Snapshot s)
@@ -235,7 +235,7 @@ public partial class MainWindow : Window
         Mapping.Text = s.LiveMode ? $"实时 · 保留 {s.LiveRadiusM:g} 米" : "正常累积";
         Mapping.ToolTip = s.LiveReachM is double reach ? $"全图最远点 {reach:0.00} 米" : null;
         Distance.Text = s.RadiusM > 0 ? $"{s.FarM:g} 米 · 选区 {s.RadiusM:g} 米" : $"{s.FarM:g} 米";
-        Depth.Text = s.Mode switch { "raw" => "Raw Depth", "depth" => "Depth API",
+        Depth.Text = s.Mode switch { "vision" => "单目估计", "raw" => "Raw Depth", "depth" => "Depth API",
             "hybrid" => "Raw + 平滑", "rgb" => "仅 RGB", _ => "等待深度" };
         Merged.Text = $"{s.Integrated:N0} / {s.Frames:N0}";
         CoverTitle.Text = s.MapPoints > 0 ? "模型已就绪" : s.Scanner ? "手机已连接" : "等待手机连接";
@@ -252,7 +252,13 @@ public partial class MainWindow : Window
         Trend.Points = new PointCollection(history.Select(fps => new Point(1 + spacing * column++, 16 - 15 * fps / ceiling)));
         UpdateNote();
         if (DateTime.UtcNow > noteUntil)
-            Footer.Text = !string.IsNullOrWhiteSpace(s.Reason) ? s.Reason :
+            Footer.Text = !string.IsNullOrWhiteSpace(s.Reason) ? s.Reason switch {
+                    "dark" => "光线过暗，请打开手机补光灯。",
+                    "texture" => "纹理不足，请对准有细节的物体。",
+                    "motion" => "移动过快，请放慢速度。",
+                    "lost" => "暂未定位，请缓慢移回已扫描的区域。",
+                    _ => s.Reason } :
+                s.Mode == "vision" ? (s.LevelSource == "gravity" ? "已使用重力校平，距离与尺寸均为估计值。" : "使用普通相机定位，距离与尺寸均为估计值。") :
                 s.State == "scanning" && s.Fps == 0 ? "暂未收到新帧。请检查手机是否在前台、追踪是否正常。" :
                 s.State == "scanning" && s.Mode == "rgb" ? "仅收到彩色画面，正在等待手机提供同步深度。" :
                 "关闭控制台后，服务和手机扫描会继续运行。";

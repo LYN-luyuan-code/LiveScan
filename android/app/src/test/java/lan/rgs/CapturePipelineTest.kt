@@ -3,92 +3,61 @@ package lan.rgs
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.ByteBuffer
-import java.nio.FloatBuffer
-import java.nio.IntBuffer
 
 class CapturePipelineTest {
-    @Test fun probeEveryFrameButThrottleOnlyRgbFallback() {
+    @Test fun rotateBothLumaAndInterleavedChromaWithoutMirroring() {
+        val frame = CameraPixels(4,2)
+        val y = ByteBuffer.wrap(byteArrayOf(99,1,2,3,4,0,0,5,6,7,8)).apply { position(1) }
+        val u = ByteBuffer.wrap(byteArrayOf(11,0,12))
+        val v = ByteBuffer.wrap(byteArrayOf(21,0,22))
+        frame.copy(0,y,6,1)
+        frame.copy(1,u,4,2)
+        frame.copy(2,v,4,2)
+        assertArrayEquals(byteArrayOf(1,2,3,4,5,6,7,8,21,11,22,12),frame.oriented(0))
+        assertArrayEquals(byteArrayOf(5,1,6,2,7,3,8,4,21,11,22,12),frame.oriented(90))
+        assertArrayEquals(byteArrayOf(8,7,6,5,4,3,2,1,22,12,21,11),frame.oriented(180))
+        assertArrayEquals(byteArrayOf(4,8,3,7,2,6,1,5,22,12,21,11),frame.oriented(270))
+        assertEquals(1,y.position())
+    }
+
+    @Test fun eachPixelMatchesTheRotatedPrincipalPoint() {
+        for (x in 0..5) for (y in 0..3) {
+            val data = ByteArray(24)
+            data[y*6+x] = 1
+            val frame = CameraPixels(6,4)
+            frame.copy(0,ByteBuffer.wrap(data),6,1)
+            frame.copy(1,ByteBuffer.wrap(ByteArray(6)),3,1)
+            frame.copy(2,ByteBuffer.wrap(ByteArray(6)),3,1)
+            for (angle in listOf(0,90,180,270)) {
+                val lens = Lens(80f,60f,x.toFloat(),y.toFloat()).rotate(6,4,angle)
+                val w = if (angle%180==0) 6 else 4
+                assertEquals(1,frame.oriented(angle)[lens.cy.toInt()*w+lens.cx.toInt()].toInt())
+                assertEquals(if (w==6) 80f else 60f,lens.fx)
+            }
+        }
+    }
+
+    @Test fun cropAndFocalEstimateRespectAspectRatio() {
+        val k = Lens(2500f,2600f,2010f,1490f)
+        val cropped = k.crop(0,0,4000,3000,640,360)
+        assertEquals(400f,cropped.fx,.001f)
+        assertEquals(416f,cropped.fy,.001f)
+        assertEquals(321.18f,cropped.cx,.002f)
+        assertEquals(177.98f,cropped.cy,.002f)
+        val zoom = k.crop(1000,750,2000,1500,640,480)
+        assertEquals(800f,zoom.fx,.001f)
+        assertEquals(832f,zoom.fy,.001f)
+        assertEquals(322.86f,zoom.cx,.002f)
+        val fallback = estimateLens(4000,3000,8f,6f,5f)
+        assertEquals(Lens(2500f,2500f,1999.5f,1499.5f),fallback)
+    }
+
+    @Test fun frameTimesAreNeverInvented() {
         val gate = CaptureGate()
-        var sent = 0
-        val start = 5_000_000_000L
-        for (i in 0 until 60) {
-            val t = start+i*1_000_000_000L/60
-            assertTrue(gate.probe(t))
-            assertFalse(gate.probe(t))
-            if (gate.allow(t,false)) {
-                gate.accepted(t,null)
-                sent++
-            }
-            assertTrue(gate.allow(t,true))
-        }
-        assertEquals(4,sent)
-        gate.accepted(start,start)
-        assertNotNull(gate.issue(start+1,start))
-        assertNotNull(gate.issue(start,0))
-        assertNull(gate.issue(start+12_000_001,start+1))
-        assertNotNull(gate.issue(start+12_000_002,start+1))
-        assertNotNull(gate.issue(start,start+12_000_001))
-        gate.reset()
-        assertNull(gate.issue(start,start))
-        assertTrue(gate.allow(start,false))
-    }
-
-    @Test fun chromaInterleaveMatchesOriginalWithPaddingAndOffset() {
-        val u = ChromaPlane()
-        val v = ChromaPlane()
-        for (step in listOf(2,1,3)) for (padding in listOf(0,13)) {
-            val w = 96
-            val h = 72
-            val span = (w-1)*step+1
-            val row = span+padding
-            fun plane(offset: Int) = ByteBuffer.allocateDirect((h-1)*row+span+7).apply {
-                for (i in 7 until capacity()) put(i,(i+offset).toByte())
-                position(7)
-            }
-            val a = plane(61)
-            val b = plane(3)
-            val out = ByteArray(w*h*2)
-            val expected = ByteArray(out.size)
-            copyPlane(a,row,step,w,h,expected,1,2)
-            copyPlane(b,row,step,w,h,expected,0,2)
-            u.snapshot(a,row,step,w,h)
-            v.snapshot(b,row,step,w,h)
-            assertEquals(7,a.position())
-            a.put(7,0)
-            b.put(7,0)
-            u.interleave(out,1)
-            v.interleave(out,0)
-            assertArrayEquals(expected,out)
-        }
-    }
-
-    @Test fun pointCloudSnapshotIsIndependentAndNoStaleFeatures() {
-        val cloud = CloudSnapshot()
-        val world = World(9L,FloatArray(3),floatArrayOf(0f,0f,0f,1f))
-        val ids = intArrayOf(4,7,4)
-        val xyz = floatArrayOf(1f,2f,3f,.7f,0f,1f,2f,.8f,2f,3f,4f,.9f)
-        val expected = selectFeatures(IntBuffer.wrap(ids),FloatBuffer.wrap(xyz))
-        cloud.snapshot(1_000_000_000L,850_000_000L,IntBuffer.wrap(ids),FloatBuffer.wrap(xyz))
-        ids.fill(0)
-        xyz.fill(0f)
-        assertEquals(expected,cloud.attach(world).features)
-        cloud.snapshot(1_000_000_000L,849_999_999L,IntBuffer.wrap(ids),FloatBuffer.wrap(xyz))
-        assertSame(world,cloud.attach(world))
-    }
-
-    @Test fun inverseMappingRequiresMeasuredCropAndValidAxes() {
-        val k = Lens(500f,480f,320f,240f)
-        val t = floatArrayOf(.25f,1f/6,.75f,1f/6,.25f,5f/6,.75f,5f/6,.5f,.5f)
-        val reg = Registration.fromImage(160,90,k,640,480,t)!!
-        assertEquals(125f,reg.lens.fx,.001f)
-        assertEquals(120f,reg.lens.fy,.001f)
-        assertEquals(45f,reg.lens.cy,.001f)
-        for (bad in listOf(Float.NaN,-.1f,.4f))
-            assertNull(Registration.fromImage(160,90,k,640,480,t.copyOf().apply { this[1] = bad }))
-        val flipped = Registration.fromImage(4,3,k,640,480,
-            floatArrayOf(.25f,.75f,.75f,.75f,.25f,.25f,.75f,.25f,.5f,.5f))!!
-        val buf = ByteBuffer.allocateDirect(28)
-        for (i in 0 until 24) buf.put((2-i/8)*10+i%8,i.toByte())
-        assertArrayEquals(ByteArray(24) { it.toByte() },flipped.pack(buf,10,2,2))
+        assertFalse(gate.accept(0L))
+        assertTrue(gate.accept(1_000_000_000L))
+        assertFalse(gate.accept(1_000_000_000L))
+        assertFalse(gate.accept(900_000_000L))
+        assertTrue(gate.accept(1_066_666_666L))
     }
 }

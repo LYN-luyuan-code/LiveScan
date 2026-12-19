@@ -27,6 +27,27 @@ class Frame:
     cloud_time: int = 0
     depth_time: int = 0
     rgb_time: int = 0
+    gravity_up: np.ndarray | None = None
+
+
+def gravity_reference(command):
+    """Validate an optional RGS3 gravity hint without delaying RGB capture."""
+    seq, stamp, up = (command.get(name) for name in ("seq", "time_ns", "up"))
+    if (
+        type(seq) is not int
+        or not 0 <= seq < 2**32
+        or type(stamp) is not int
+        or not 0 < stamp < 2**64
+        or not isinstance(up, list)
+        or len(up) != 3
+        or any(type(x) not in (float, int) or not -1.05 <= x <= 1.05 for x in up)
+    ):
+        return None
+    vector = np.asarray(up, "f")
+    norm = np.linalg.norm(vector)
+    if not 0.95 <= norm <= 1.05:
+        return None
+    return seq, stamp, vector / norm
 
 
 def quaternion(q):
@@ -44,7 +65,36 @@ def quaternion(q):
     )
 
 
+RGB_HEADER = struct.Struct("<4sIQII4fI")
+
+
+def decode_rgb(packet):
+    if not RGB_HEADER.size < len(packet) <= MAX_PACKET:
+        raise ValueError("RGS3 packet size")
+    _, seq, ts, w, h, fx, fy, cx, cy, size = RGB_HEADER.unpack_from(packet)
+    k = np.array((fx, fy, cx, cy), "f")
+    if (
+        not ts
+        or min(w, h) < 64
+        or max(w, h) > 4096
+        or w * h > 4194304
+        or size != len(packet) - RGB_HEADER.size
+        or not np.isfinite(k).all()
+        or min(fx, fy) < 0.1 * min(w, h)
+        or max(fx, fy) > 1e5
+        or not (0 <= cx < w and 0 <= cy < h)
+    ):
+        raise ValueError("RGS3 calibration or length")
+    with Image.open(io.BytesIO(packet[RGB_HEADER.size :]), formats=["JPEG"]) as im:
+        if im.size != (w, h):
+            raise ValueError("JPEG dimensions")
+        rgb = np.asarray(im.convert("RGB"))
+    return seq, Frame(ts, rgb, None, None, k, None, None, None, "vision", rgb_time=ts)
+
+
 def decode(packet):
+    if packet[:4] == b"RGS3":
+        return decode_rgb(packet)
     if not HEADER.size <= len(packet) <= MAX_PACKET:
         raise ValueError("packet size")
     magic, seq, ts, rt, dt, w, h, a, b, *rest = HEADER.unpack_from(packet)

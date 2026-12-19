@@ -182,6 +182,9 @@ class LiveMap(Map):
         cloud._codes[:n] = self.keys
         cloud._observed[:n] = self.observed
         cloud._has_observations = self._has_observations
+        if self._groups is not None:
+            cloud._groups = np.zeros(cloud.capacity, np.uint32)
+            cloud._groups[:n] = self._groups[:n]
         cloud._table[cloud._locate(self.keys)] = np.arange(1, n + 1, dtype=np.int32)
         cloud._size = n
         return cloud

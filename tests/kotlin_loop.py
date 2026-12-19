@@ -1,4 +1,4 @@
-"""Two isolated studios with production Kotlin networking, packets and device history."""
+"""Kotlin RGS3 networking and device history with a controlled plane depth fixture."""
 
 import asyncio
 import os
@@ -10,6 +10,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from backend.demo import packet
 from backend.protocol import HEADER
 from backend.server import create_app
+from tests.test_vision import Plane
 
 tool = Path("builds/android/toolchain")
 java = next((tool / "jdk").glob("*/bin/java.exe"))
@@ -60,8 +61,8 @@ p = packet()
 
 async def run():
     async with (
-        TestClient(TestServer(create_app("testing123"))) as c,
-        TestClient(TestServer(create_app("second1234"))) as second,
+        TestClient(TestServer(create_app("testing123", vision=Plane()))) as c,
+        TestClient(TestServer(create_app("second1234", vision=Plane()))) as second,
     ):
         view = await c.ws_connect("/ws/view?key=testing123")
         proc = await asyncio.create_subprocess_exec(
@@ -76,15 +77,16 @@ async def run():
         info = await (await c.get("/api/status?key=testing123")).json()
         print(info)
         assert info["frames"] == 9 and info["state"] == "stopped"
-        assert info["mode"] == "raw" and info["points"] > 3000
+        assert info["mode"] == "vision" and info["points"] > 3000
+        assert info["gravity_controls"] == 1 and info["level_source"] == "gravity"
         assert info["far_m"] == 3 and info["radius_m"] == 0
         assert info["live_radius_m"] == 3 and not info["live_mode"]
         assert info["quality"] == "high" and info["next_quality"] == "ultra"
         assert info["voxel_mm"] == 5.0
         assert (
-            info["frame_version"] == 2
-            and info["matches"] == 48
-            and info["integrated"] == 8
+            info["frame_version"] == 3
+            and info["matches"] >= 16
+            and info["integrated"] >= 1
         )
         # Switching to a remembered device must never start upload or restore
         # another server's scan range, live radius or destructive commands.

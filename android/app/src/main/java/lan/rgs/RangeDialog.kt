@@ -101,7 +101,7 @@ class RangeDialog(private val owner: Activity, private val link: Link, private v
 
     init {
         line("单帧采集上限（米）",true)
-        line("限制后续每帧沿镜头方向的深度。实时保留半径在顶部单独设置，走动扫描可以覆盖更远的区域。")
+        line("距离与体素边长均为单目估计值。此处限制后续每帧的采集距离。实时保留半径在顶部单独设置，走动扫描可以覆盖更远的区域。")
         distances = choices("far_m",ScanRange.distances)
         line("锁定目标半径（米）",true)
         guide = line("")

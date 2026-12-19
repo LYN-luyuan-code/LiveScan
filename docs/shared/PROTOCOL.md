@@ -31,3 +31,8 @@ RGS2 的前 124 字节结构和 RGS1 相同，仅 magic 改成 ASCII RGS2。相�
 1.8（2026-12-12）仅增加可选 JSON 状态信息 live_radius_options_m 与 live_reach_m，详见 API.md。二进制布局、时间戳、单位和握手版本不变。
 
 2.0（2026-12-12）按 API.md 的 quality_controls=1 增加可协商的查看端 JSON 精度设置和状态，二进制、时间单位、标定、坐标系与控制握手版本保持不变。
+
+## RGS3 · Camera2 纯视觉 v3（2026-12-19）
+新手机仅发 RGS3，控制仍为 v1，RGS1、RGS2 冻结。TCP WebSocket 二进制一帧一消息，最大 12 MiB。小端无填充，Python struct <4sIQII4fI 共 44 字节。偏移 0 为 ASCII RGS3，4 为 uint32 序号，8 为 uint64 Camera2 图像单调时间戳 ns（非零，递增），16、20 为 uint32 宽高，24、28、32、36 为 float32 fx、fy、cx、cy（最终 JPEG 像素），40 为 uint32 JPEG 长度。44 起是等长的竖屏正向、不镜像 JPEG，推荐 480×640。每边 64 到 4096，最多 4194304 像素。fx、fy 在短边的 0.1 倍到 100000 之间，主点在图内。无位姿、四元数、锚点、深度或置信度载荷。
+
+3.1 可选重力参考通过 API.md 的 gravity_controls=1 协商，单独 JSON 消息紧邻对应 RGS3，RGS1/2/3 字节完全不变。

@@ -87,3 +87,17 @@ RGS1、RGS2、控制 version=1 及原有指令不变。新客户端在 view_cont
 实际点数受有效深度、视角、空间占用及保留范围限制。精细档启动时最多 5 个有效深度帧用于预热，时间跨度达到 450 ms 即可入图。重获追踪或深度分辨率变化时重建历史。预热帧正常返回 ACK，不计入 integrated。桌面控制台 2.0 手动提交档位时会短暂开启独立回环 /ws/view，即使模型预览关闭也可操作。
 
 地图和档位在各端共享。命令成功立即回复 status，其他端按周期同步。错误返回 error。选档只发送一次，失败、超时或重连不重放。全图为空时立即应用，判断用 map_points，包含选区外的点。已有点时只设为预设，不触发清图、重采样或中断扫描。下次用户手动重置、确认清图开启实时模式或另建空图时应用，关闭实时模式保留当前图与预设。选回当前档可取消预设。模拟图加载期间拒绝变更。重启服务恢复默认值。
+
+## 3.0 · 纯视觉
+status.version=1，frame_versions=[1,2,3] 表示支持 RGS3。模型不可用时不公布 3，新手机必须协商到 3，禁止回退。上传控制与查看端不变。ACK 和状态含 mode=vision、frame_version=3、alignment=vision 或 hold、reason 为空或 dark/texture/motion/lost（光线不足、纹理不足、运动过快、定位丢失）。hold 保持上次地图，仍确认帧。单目深度与位置为估计值，半径、采集上限、体素边长和导出尺度也为估计值。不得用估计深度执行实测复扫删除。实时保留范围按估计光心执行，重定位失败时不清图。旧格式仅兼容原客户端和测试，切换输入需要手动重置。
+
+## 3.1 · 可选重力参考
+当上传通道 status.gravity_controls 为整数 1 时，客户端可在 RGS3 二进制消息前紧邻发送 JSON {"type":"gravity","seq":1,"time_ns":4500000000,"up":[0,-1,0]}。seq 为 uint32，time_ns 为非零 uint64 图像时间戳，up 是最终 JPEG 的 OpenCV 相机坐标（右、下、前）中指向世界上方的单位向量。三元有限值且范数在 0.95 到 1.05 之间。只匹配下一条 RGS3 的序号与时间戳，无独立 ACK。其他消息、错误、断线、重置均清除暂存。无效、未协商或不匹配使用普通 RGS3。服务器仅在首个成功的视觉帧将向上方向对准地图 Y，已建图永远不因新参考旋转。控制 v1、RGS3 二进制保持冻结。
+
+ACK/status 的可选 level_source 为 gravity（初始重力校平）或 camera（以首帧相机坐标为准），客户端缺字段时显示普通视觉定位。
+
+## 3.2 · 视觉定位诊断
+RGS3、gravity_controls 和控制 v1 不变。ACK/status 可选 feature_engine= xfeat 或 orb，ai_matches 为本帧参与联合位姿估计或重定位的 XFeat 匹配数量，coview_matches 为其中独立关键帧匹配数量，revisit_matches 为重定位匹配数，map_matches 为将新样本关联至已有稳定地图表面的数目。仅统计，不代表独立点数或真实测距误差。
+
+## 3.3 · 重访与深度诊断
+RGS3 和现有控制字段保持原定义。status/ACK 可选 depth_model 为 metric3d-v2 或 depth-anything-v2。depth_partial=true 表示该帧仅接受局部重投影支持的区域。motion_matches 统计采用短时运动预测送入几何检验后获得的匹配数。loop_moved 与 loop_merged 是本帧修正和重合后合并的旧点数，loop_events 和 loop_merged_total 为本图累计计数。体素合并与 removed、expired 分开统计。

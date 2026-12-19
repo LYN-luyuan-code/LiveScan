@@ -100,6 +100,9 @@ class Map:
         self._scratch = None
         self._pending = None
         self._defer_preview = False
+        self._groups = None
+        self._group = 0
+        self._mirror_updates = None
         self._snapshots = deque(maxlen=2)
         self._reset()
 
@@ -252,8 +255,11 @@ class Map:
         self._finish_batch(start, work[0, : count[0]], eye)
 
     def _finish_batch(self, start, changed, eye):
+        if self._groups is not None:
+            self._groups[start : self._size] = self._group
         if self._carver:
             self._carver.touch(start, self._size, changed)
+        self._touch_mirror(start, self._size, changed)
         # Keep orientation metadata independent of the geometry and weights.
         # A repeated pixel in the same voxel contributes only one sight line.
         if eye is not None and self._pending is not None:
@@ -321,7 +327,10 @@ class Map:
     def _reset(self, reuse=False):
         if self._carver:
             self._carver.reset()
+        if self._groups is not None:
+            self._groups[: self._size] = 0
         self._size = 0
+        self._mirror_updates = None
         self._has_observations = False
         if reuse:
             self._table.fill(0)
@@ -367,6 +376,22 @@ class Map:
     @property
     def data(self):
         return self._rows[: self._size]
+
+    def _touch_mirror(self, start, stop, changed):
+        if self._mirror_updates is None:
+            return
+        if len(changed):
+            self._mirror_updates.append(changed.copy())
+        if stop > start:
+            self._mirror_updates.append(np.arange(start, stop, dtype=np.int32))
+        if len(self._mirror_updates) > 16:
+            self._mirror_updates = None
+
+    def take_mirror_updates(self):
+        """One consumer uses None as an invalidation of its GPU copy."""
+        updates = self._mirror_updates
+        self._mirror_updates = []
+        return updates
 
     @property
     def keys(self):
@@ -570,8 +595,11 @@ class Map:
                 raise RuntimeError("voxel table invariant violated")
         else:
             self._numpy_erase(removed, holes, donors, size)
+        if self._groups is not None:
+            self._groups[holes] = self._groups[donors]
         if self._carver:
             self._carver.touch(0, 0, holes)
+        self._touch_mirror(0, 0, holes)
         self._size = size
         if self._reservoir is not None:
             self._prune_preview(removed, holes, donors)
@@ -837,6 +865,7 @@ class Map:
         self.voxel *= 1.5
         self._defer_preview = bool(self._kernels and len(self._kernels) > 6)
         self._reset(reuse=True)
+        source_group, self._group = self._group, 0
         # The output cannot exceed the number of input rows consumed.
         # Save only the chunks that could overlap their destination. Once
         # enough cells have merged, read subsequent chunks directly in place.
@@ -865,6 +894,7 @@ class Map:
                 self._update_slots(None, self._order[: self.PREVIEW_LIMIT])
         finally:
             self._defer_preview = False
+            self._group = source_group
         del prior, directions
         self._batch(samples, eye=eye)
 
@@ -920,7 +950,7 @@ class Map:
             )
         self._finish_batch(start, changed, eye)
 
-    def integrate(self, samples, eye=None):
+    def integrate(self, samples, eye=None, *, group=0):
         if not len(samples):
             return
         if eye is not None:
@@ -937,6 +967,9 @@ class Map:
             if not valid.all():
                 samples = samples[valid]
         # Reduce a camera frame together so repeated pixels only vote once.
+        if group and self._groups is None:
+            self._groups = np.zeros(self.capacity, np.uint32)
+        self._group = group
         chunk = self.capacity
         if eye is not None and len(samples) > chunk:
             self._pending = np.zeros(chunk, bool)
@@ -946,3 +979,46 @@ class Map:
         finally:
             if self._pending is not None:
                 self._flush_pending(eye)
+            self._group = 0
+
+    def realign(self, correction, *, max_rows=180_000):
+        """Reindex retained rows belonging to verified recent keyframe groups."""
+        if self._groups is None:
+            return 0, 0
+        owners = self._groups[: self._size]
+        active = np.flatnonzero(
+            (owners > correction.first) & (owners <= correction.last)
+        )
+        if not len(active) or len(active) > max_rows:
+            return 0, 0
+        from .visibility import decode, encode
+
+        order = np.argsort(owners[active], kind="stable")
+        ids = active[order]
+        groups, starts = np.unique(owners[ids], return_index=True)
+        rows, directions = self.data[ids], self.observed[ids]
+        slices = list(zip(starts, np.r_[starts[1:], len(ids)]))
+        for group, (start, stop) in zip(groups, slices):
+            rotation, offset = correction.transform(int(group))
+            rows[start:stop, :3] = rows[start:stop, :3] @ rotation.T + offset
+            rows[start:stop, 8:11] = rows[start:stop, 8:11] @ rotation.T
+            sight = directions[start:stop]
+            a = encode(decode(sight) @ rotation.T)
+            b = encode(decode(sight >> 16) @ rotation.T)
+            directions[start:stop] = a | (b << 16)
+        # Validate all transformed inputs before changing the live hash table.
+        if not np.isfinite(rows).all() or np.any(
+            np.abs(rows[:, :3]) >= self.voxel * 1048574
+        ):
+            return 0, 0
+        before = self._size
+        self._erase(active)
+        try:
+            for group, (start, stop) in zip(groups, slices):
+                self._group = int(group)
+                self._batch(
+                    rows[start:stop], rebuilding=True, inherited=directions[start:stop]
+                )
+        finally:
+            self._group = 0
+        return len(ids), before - self._size

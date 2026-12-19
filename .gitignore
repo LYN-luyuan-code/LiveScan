@@ -26,6 +26,7 @@ tests/desktop/obj/
 *.ply
 *.rgs1
 *.rgs2
+*.rgs3
 *.onnx
 *.part
 .env*

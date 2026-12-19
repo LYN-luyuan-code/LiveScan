@@ -7,7 +7,7 @@ enum class DisplayMode(val label: String) {
 data class Panels(val cameraHeight: Int, val modelTop: Int, val modelHeight: Int) {
     companion object {
         fun fit(mode: DisplayMode, width: Int, height: Int, gap: Int): Panels {
-            // Model-only mode covers a live camera surface. Never detach or hide the GL view.
+            // Model-only mode covers a live camera surface. Never detach or hide the preview.
             if (mode == DisplayMode.MODEL) return Panels(height, 0, height)
             if (mode == DisplayMode.CAMERA) return Panels(height, height, 0)
             val spacing = gap.coerceIn(0, (height - 2).coerceAtLeast(0))

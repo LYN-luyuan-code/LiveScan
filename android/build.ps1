@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Offline, [switch]$Lint)
+param([switch]$Offline, [switch]$Lint, [switch]$Clean)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -45,6 +45,7 @@ try {
     }
     $bt = Join-Path $env:ANDROID_HOME 'build-tools\34.0.0'
     $tasks = @('testDebugUnitTest','assembleDebug','--no-daemon')
+    if ($Clean) { $tasks = @("clean") + $tasks }
     if ($Offline) { $tasks += '--offline' }
     if ($Lint) { $tasks += 'lintDebug' }
     & $gradle @tasks
@@ -56,7 +57,8 @@ try {
     if ($LASTEXITCODE) { throw 'APK alignment check failed.' }
     $info = & "$bt\aapt.exe" dump badging $apk
     if ($LASTEXITCODE -or !($info -match "launchable-activity: name='lan.rgs.MainActivity'") -or
-        !($info -match "native-code: 'arm64-v8a'")) { throw 'Unexpected APK metadata.' }
+        !($info -match "versionCode='13' versionName='3.1-debug'") -or
+        ($info -match "^native-code:")) { throw 'Unexpected APK metadata.' }
     Copy-Item -LiteralPath $apk -Destination "$out\LiveScan.apk" -Force
     $hash = (Get-FileHash "$out\LiveScan.apk" -Algorithm SHA256).Hash
     "$hash  LiveScan.apk" | Set-Content -Encoding ASCII -LiteralPath "$out\LiveScan.apk.sha256"

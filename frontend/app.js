@@ -117,29 +117,31 @@ async function connect(){
    $('usage').textContent=(s.radius_m?'全图 '+stored.toLocaleString()+' · ':'地图')+'容量占用 '+(100*stored/s.capacity).toFixed(1)+'%'
    $('usage').title='已使用的地图点数容量，和房间的扫描完成度无关'
    $('capacity').value=stored
-   $('lock').textContent=({none:'等待定位',anchor:'锚点定位',features:'特征对齐',legacy:'仅相机位姿',hold:'已暂停融合'})[s.alignment]
+   $('lock').textContent=({none:'等待定位',vision:s.level_source==='gravity'?'视觉定位 · 重力校平':'相机视觉定位',anchor:'锚点定位',features:'特征对齐',legacy:'仅相机位姿',hold:'已暂停融合'})[s.alignment]
    $('tracking').classList.toggle('warning',s.alignment==='hold')
-   $('guide').textContent=s.reason || (!s.frames?'等待 ARCore 数据':s.source==='demo'||s.source==='loading'?'模拟场景仅用于查看':'rgb'===s.mode?'暂无同步深度，请缓慢横移':s.alignment==='legacy'?'扫码更新 APP 可启用锚点':s.alignment==='anchor'?'由固定锚点保持坐标':'特征残差中位值 '+s.residual_mm+' mm')
+   $('guide').textContent=({dark:'光线过暗，可开启手机补光',texture:'纹理不足，请对准有细节的物体',motion:'移动过快，请放慢移动',lost:'请缓慢移回已扫描的区域'})[s.reason] || s.reason || (s.mode==='vision'?'单目估计，尺寸和范围仅供参考':!s.frames?'等待相机画面':s.source==='demo'||s.source==='loading'?'模拟场景仅用于查看':'rgb'===s.mode?'暂无同步深度，请缓慢横移':s.alignment==='legacy'?'旧版相机数据':s.alignment==='anchor'?'由固定锚点保持坐标':'特征残差中位值 '+s.residual_mm+' mm')
    const rows=values=>Object.entries(values).map(([k,v])=>'<dt>'+k+'</dt><dd>'+v+'</dd>').join('')
    $('live').hidden=false
    $('fps').textContent=s.fps+' fps'
    $('processing').textContent=s.process_ms+' ms'
    for(const id of ['removed','expired']){
-     $(id+'Row').hidden=!Number.isFinite(s[id])
+     $(id+'Row').hidden=(id==='removed' && s.mode==='vision') || !Number.isFinite(s[id])
      $(id).textContent=Number.isFinite(s[id])?s[id].toLocaleString():'—'
    }
-   $('metrics').innerHTML=rows({'深度来源':({none:'—',depth:'Depth API',raw:'Raw Depth',hybrid:'Raw + 平滑',rgb:'仅 RGB'})[s.mode],
+   $('metrics').innerHTML=rows({'深度来源':({none:'—',vision:s.depth_model==='metric3d-v2'?'Metric3D · 焦距校准':'单目估计',depth:'Depth API',raw:'Raw Depth',hybrid:'Raw + 平滑',rgb:'仅 RGB'})[s.mode],
      '匹配 / 特征点':s.matches+' / '+s.features,'焦距 fx · fy':s.focal_px?s.focal_px.join(' · ')+' px':'—',
      '体素边长':s.voxel_mm+' mm','本帧入图样本':s.samples.toLocaleString(),'融合 / 收到帧':s.integrated+' / '+s.frames,'拒融帧':s.rejected,
      ...(s.filter_controls?{'本帧关联 / 滤除':s.merged.toLocaleString()+' / '+s.filtered.toLocaleString()}:{}),
+     ...(s.mode==='vision'?{'视觉特征':s.feature_engine==='xfeat'?'XFeat + 光流':'光流 + ORB','AI 匹配 / 多视角':(s.ai_matches??0)+' / '+(s.coview_matches??0),'已有表面合并':(s.map_matches??0).toLocaleString()}:{}),
+     ...(s.mode==='vision'&&Number.isFinite(s.loop_events)?{'回环校正次数 / 合并点':s.loop_events.toLocaleString()+' / '+(s.loop_merged_total??0).toLocaleString(),'本帧深度校验':s.depth_partial?'仅融合多视角支持区域':'按全幅校验'}:{}),
      '本帧待确认':(s.pending??0).toLocaleString(),'预览采样点':s.preview_points.toLocaleString(),
      '进程内存':s.rss_mb+' MiB','查看端':s.viewers,
      ...(s.observed_sides?{'预览可见面':'仅已扫方向'}:{})})
    $('gpu').textContent=s.gpu
-   $('gpuClean').hidden=typeof s.gpu_clean!=='boolean'
+   $('gpuClean').hidden=s.mode==='vision' || typeof s.gpu_clean!=='boolean'
    $('gpuClean').classList.toggle('enabled',s.gpu_clean===true)
    $('gpuClean').textContent=s.gpu_clean?'GPU 全图复扫已启用':'GPU 全图复扫未启用'
-   $('ai').textContent=[s.gpu_filter?'GPU 降噪':'CPU 降噪',s.gpu_order?'GPU 排序':'CPU 排序',s.ai?'CUDA 补洞':''].filter(Boolean).join(' · ')
+   $('ai').textContent=[s.gpu_filter?'GPU 降噪':'CPU 降噪',s.gpu_order?'GPU 排序':'CPU 排序',s.ai?'CUDA 深度':s.mode==='vision'?'CPU 深度':''].filter(Boolean).join(' · ')
    $('demo').hidden=s.scanner||s.source==='phone'
    $('error').textContent=!s.live_mode&&stored>=s.capacity?'已达地图上限，请导出后重置':''
  }

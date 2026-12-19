@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -16,7 +15,6 @@ import android.text.InputType
 import android.view.*
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
-import com.google.ar.core.*
 import okio.ByteString
 import java.util.concurrent.Executors
 
@@ -37,14 +35,14 @@ class MainActivity : Activity() {
         flushPosted = false
         link.flushView()
     }
-    private val renderer = CameraRenderer(link)
-    private var ar: Session? = null
-    private var requested = false
+    private lateinit var camera: PhoneCamera
+    private lateinit var light: Button
     private var permissionAsked = false
     private var paired = false
     private lateinit var history: HistoryPanel
-    private lateinit var appTitle: TextView
-    private lateinit var preview: GLSurfaceView
+    private lateinit var lensButton: Button
+    private var chooseAfterPause = 0L
+    private lateinit var preview: TextureView
     private lateinit var model: ImageView
     private lateinit var stage: LiveStage
     private lateinit var fields: LinearLayout
@@ -130,18 +128,16 @@ class MainActivity : Activity() {
             }
         }
         val top = row()
-        appTitle = TextView(this).apply {
-            visibility = View.GONE
-            text = "实时高斯"
-            textSize = 21f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER_VERTICAL
+        lensButton = button("焦段") { chooseLens() }.apply {
+            setTextColor(mint)
+            setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+            maxLines = 1
         }
         val historyButton = button("历史设备") {}.apply {
             setTextColor(mint)
             setAutoSizeTextTypeUniformWithConfiguration(12,16,1,android.util.TypedValue.COMPLEX_UNIT_SP)
         }
-        top.cell(appTitle,1.6f)
+        top.cell(lensButton,1.55f,44)
         top.cell(historyButton,1.6f,44)
         for (mode in DisplayMode.entries) {
             val tab = button(mode.label) { select(mode) }
@@ -198,10 +194,8 @@ class MainActivity : Activity() {
         destination.cell(radiusButton,1.5f,44)
         destination.cell(button("修改") { editConnection() },.85f,44)
         layout.addView(destination)
-        preview = GLSurfaceView(this).apply {
-            setEGLContextClientVersion(2)
-            setRenderer(renderer)
-        }
+        preview = TextureView(this)
+        camera = PhoneCamera(preview,link)
         model = object : ImageView(this) {
             override fun performClick(): Boolean {
                 super.performClick()
@@ -229,8 +223,10 @@ class MainActivity : Activity() {
         }
         controls.cell(connect)
         controls.cell(button("开始",true) {
-            if (renderer.session == null) prepareAr()
-            if (renderer.session != null) {
+            chooseAfterPause = 0L
+            if (camera.changing) {
+                Toast.makeText(this,"焦段切换中，请等待后摄就绪",Toast.LENGTH_SHORT).show()
+            } else if (prepareCamera()) {
                 if (paired) link.command("start") else pair(startAfterConnect = true)
             }
         })
@@ -256,6 +252,9 @@ class MainActivity : Activity() {
                         Toast.makeText(this,"连接已变化，请重新核对地图",Toast.LENGTH_SHORT).show()
                 }.show()
         })
+        light = button("补光") { camera.toggleTorch() }
+        light.isEnabled = false
+        controls.cell(light)
         layout.addView(controls)
         setContentView(layout)
     }
@@ -263,7 +262,7 @@ class MainActivity : Activity() {
     private fun setPaired(value: Boolean) {
         paired = value
         history.active(value)
-        appTitle.visibility = if (value) View.VISIBLE else View.GONE
+        chooseAfterPause = 0L
         connect.text = if (value) "断开" else "连接"
         issue.visibility = View.GONE
         destination.visibility = if (value) View.VISIBLE else View.GONE
@@ -355,11 +354,11 @@ class MainActivity : Activity() {
     private fun radiusExplanation(current: Double, enabled: Boolean) = buildString {
         append(if (enabled) "实时保留半径" else "预设半径 · 累积建图不受影响")
         append("  ${meters(current)}\n")
-        if (enabled) append("全图最远点 ${measured(shownReach)}\n")
-        shownFar?.let { append("单帧采集上限 ${meters(it)} · 可在「范围」调整\n") }
-        append("\n走动扫描才能累积更远的点。实时模式会删除手机周围半径外的点，扩大半径无法恢复。")
+        if (enabled) append("估计最远点 ${measured(shownReach)}\n")
+        shownFar?.let { append("单帧估计上限 ${meters(it)} · 可在「范围」调整\n") }
+        append("\n距离为单目估计值。走动扫描才能累积更远的点。实时模式会删除手机周围半径外的点，扩大半径无法恢复。")
         if (enabled && (shownReach ?: 0.0) > current)
-            append("\n等待下一帧有效深度裁剪。")
+            append("\n等待下一帧有效定位裁剪。")
     }
 
     private fun chooseRadius() {
@@ -389,7 +388,7 @@ class MainActivity : Activity() {
                 if (enabled && value < current) {
                     radiusDialog = AlertDialog.Builder(this)
                         .setTitle("缩小至 ${meters(value)}？")
-                        .setMessage("下一帧有效深度到达时，电脑将删除手机周围 ${meters(value)} 之外的点。扩大半径也无法恢复。")
+                        .setMessage("下一帧有效定位到达时，电脑将删除手机周围 ${meters(value)} 之外的点。扩大半径也无法恢复。")
                         .setNegativeButton("取消",null)
                         .setPositiveButton("缩小并删除") { _,_ -> send(value) }
                         .show()
@@ -419,7 +418,7 @@ class MainActivity : Activity() {
         }
         val rule = shownRadius?.let {
             "实时模式以手机为中心，删除 ${meters(it)} 外的点，静止时不按时间清除。"
-        } ?: "实时模式只保留最近约 1 秒的有效深度。"
+        } ?: "实时模式将按电脑设置保留附近的点。"
         liveDialog = AlertDialog.Builder(this)
             .setTitle("清空当前地图并开启实时模式？")
             .setMessage("电脑和手机将同步切换。当前地图和选区会被清空，未导出的点无法恢复。\n\n${rule}暂停或停止会保留最后画面。关闭后从当前点继续累积。" + pendingQualityNote())
@@ -457,7 +456,7 @@ class MainActivity : Activity() {
             link.connect(ip,number,code,history.afterPairing(code))
             getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(key.windowToken,0)
             setPaired(true)
-            if (startAfterConnect && renderer.session != null) link.command("start")
+            if (startAfterConnect && hasCameraPermission()) link.command("start")
         }
     }
 
@@ -652,7 +651,7 @@ class MainActivity : Activity() {
 
     private val refresh = object : Runnable {
         override fun run() {
-            renderer.rotation = preview.display?.rotation ?: 0
+            camera.updateRotation()
             link.tick()
             if (paired && !link.isActive()) {
                 clearImage()
@@ -667,90 +666,104 @@ class MainActivity : Activity() {
             val now = android.os.SystemClock.uptimeMillis()
             if (now < nextStats) return
             nextStats = now + 220
+            if (chooseAfterPause > 0L) {
+                if (now >= chooseAfterPause) {
+                    chooseAfterPause = 0L
+                    Toast.makeText(this@MainActivity,"请等待暂停确认，再点焦段",Toast.LENGTH_SHORT).show()
+                } else if (link.canChangeLens()) {
+                    chooseAfterPause = 0L
+                    chooseLens()
+                }
+            }
+            val label = if (camera.changing) "切换中" else "焦段 " + (camera.selected?.short ?: "")
+            if (lensButton.text != label) lensButton.text = label
+            camera.notice?.let {
+                camera.notice = null
+                Toast.makeText(this@MainActivity,it,Toast.LENGTH_LONG).show()
+            }
+            light.isEnabled = camera.hasFlash
+            light.alpha = if (light.isEnabled) 1f else .45f
+            val lightText = if (camera.torch) "关灯" else "补光"
+            if (light.text != lightText) light.text = lightText
             val feedback = link.alignmentText()
             val info = buildString {
                 appendLine(link.summary())
-                appendLine("${renderer.tracking}   ${renderer.calibration}")
-                append("${renderer.capability}  ${renderer.depthInfo}")
+                appendLine(if (hasCameraPermission()) camera.status else "请在系统设置中允许相机")
+                append("单目估计 · 尺度可能漂移")
                 if (feedback.isNotEmpty()) append("\n$feedback")
             }
             if (stats.text.toString() != info) stats.text = info
         }
     }
 
-    private fun prepareAr() {
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            renderer.tracking = "请在系统设置中允许相机"
+    private fun chooseLens() {
+        if (camera.changing) return
+        history.cancelLookup()
+        if (!link.canChangeLens()) {
+            AlertDialog.Builder(this).setTitle("暂停后切换焦段？")
+                .setMessage("等电脑确认最后一帧后再换镜头。保留当前地图，切换完请对准刚扫过的区域，点「开始」继续。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("暂停并选择") { _,_ ->
+                    link.command("pause")
+                    chooseAfterPause = android.os.SystemClock.uptimeMillis()+6000
+                }.show()
+            return
+        }
+        val entries = camera.cameras
+        if (entries.isEmpty()) {
+            Toast.makeText(this,"请先允许相机并等待后摄就绪",Toast.LENGTH_SHORT).show()
+            return
+        }
+        val selected = entries.indexOf(camera.selected)
+        AlertDialog.Builder(this)
+            .setTitle("后摄焦段 · 保留地图")
+            .setSingleChoiceItems(entries.map { it.label }.toTypedArray(),selected) { dialog,i ->
+                dialog.dismiss()
+                if (i != selected) {
+                    val message = if (camera.select(entries[i]))
+                        "切换后对准已扫区域，点「开始」继续" else "请暂停并等待上一帧确认后再切换"
+                    Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
+                }
+            }.setNegativeButton("取消",null).show()
+    }
+
+    private fun hasCameraPermission() =
+        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun prepareCamera(): Boolean {
+        if (!hasCameraPermission()) {
             if (!permissionAsked) {
                 permissionAsked = true
                 requestPermissions(arrayOf(Manifest.permission.CAMERA),1)
-            }
-            return
+            } else Toast.makeText(this,"请在系统设置中允许相机",Toast.LENGTH_SHORT).show()
+            return false
         }
-        try {
-            if (ar == null) {
-                if (ArCoreApk.getInstance().requestInstall(this,!requested) == ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
-                    requested = true
-                    renderer.tracking = "等待安装 Google Play AR 服务"
-                    return
-                }
-                val s = Session(this)
-                try {
-                    val auto = s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)
-                    val raw = s.isDepthModeSupported(Config.DepthMode.RAW_DEPTH_ONLY)
-                    s.configure(Config(s).apply {
-                        depthMode = when {
-                            auto -> Config.DepthMode.AUTOMATIC
-                            raw -> Config.DepthMode.RAW_DEPTH_ONLY
-                            else -> Config.DepthMode.DISABLED
-                        }
-                        focusMode = Config.FocusMode.AUTO
-                        updateMode = Config.UpdateMode.BLOCKING
-                    })
-                    renderer.automatic = auto
-                    renderer.raw = raw
-                    renderer.capability = "Depth ${if (auto) "✓" else "×"}  Raw ${if (raw) "✓" else "×"}"
-                    renderer.depthInfo = "等待采集"
-                    ar = s
-                } catch (e: Exception) {
-                    s.close()
-                    throw e
-                }
-            }
-            ar!!.resume()
-            renderer.session = ar
-        } catch (e: Exception) {
-            renderer.tracking = "检查 Google Play AR 服务 / 相机 · ${e.javaClass.simpleName}"
-        }
+        camera.resume()
+        return true
     }
 
     override fun onResume() {
         super.onResume()
-        prepareAr()
-        preview.onResume()
-        link.resumeForeground(renderer.session != null)
+        link.resumeForeground(prepareCamera())
         if (link.isActive()) setPaired(true)
         main.post(refresh)
     }
 
     override fun onPause() {
+        chooseAfterPause = 0L
         main.removeCallbacks(refresh)
         model.removeCallbacks(flush)
         flushPosted = false
         history.cancelLookup()
         link.suspendForBackground()
         clearImage()
-        preview.onPause()
-        renderer.session = null
-        ar?.pause()
+        camera.pause()
         super.onPause()
     }
 
     override fun onDestroy() {
-        renderer.close()
+        camera.close()
         link.close()
-        val old = ar
-        decoder.execute { old?.close() }
         decoder.shutdown()
         super.onDestroy()
     }

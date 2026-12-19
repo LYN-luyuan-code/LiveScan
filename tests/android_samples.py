@@ -2,6 +2,7 @@
 
 import asyncio
 import struct
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +15,39 @@ from .test_system import picture
 
 
 async def run():
+    from backend.indoor import Indoor
+
+    model = Indoor("--cuda" in sys.argv)
+    app = create_app("testing123", vision=model)
+    async with TestClient(TestServer(app)) as c:
+        a, b = [await c.ws_connect("/ws/view?key=testing123") for _ in range(2)]
+        await asyncio.gather(picture(a), picture(b))
+        ws = await c.ws_connect("/ws/scan?key=testing123")
+        assert 3 in (await ws.receive_json())["frame_versions"]
+        await ws.send_json({"type": "start"})
+        await ws.receive_json()
+        data = bytearray(Path("builds/android/sample-v3.rgs3").read_bytes())
+        assert decode(data)[1].mode == "vision"
+        for n in range(1, 6):
+            struct.pack_into("<IQ", data, 4, n, 4_500_000_000 + n * 70_000_000)
+            await ws.send_bytes(data)
+            info = await ws.receive_json()
+            assert info["seq"] == n and info["mode"] == "vision", info
+            x, y = await asyncio.gather(picture(a), picture(b))
+            assert np.array_equal(x, y)
+        assert info["points"] > 0 and info["integrated"] >= 2, info
+        await b.send_json(
+            {"type": "view", "camera": "orbit", "yaw": 30, "pitch": 10, "zoom": 1.4}
+        )
+        assert np.mean(x != await picture(b)) > 0.01
+        ply = await (await c.get("/api/model.ply?key=testing123")).read()
+        assert f"element vertex {info['points']}".encode() in ply[:500]
+        print("RGS3", model.provider, info["points"], "points, two views and PLY OK")
+        for sock in (a, b, ws):
+            await sock.close()
+
+
+async def legacy():
     async with TestClient(TestServer(create_app("testing123"))) as c:
         a, b = [await c.ws_connect("/ws/view?key=testing123") for i in range(2)]
         await picture(a)
@@ -77,4 +111,4 @@ async def run():
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    asyncio.run(legacy() if "--legacy" in sys.argv else run())

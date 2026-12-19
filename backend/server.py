@@ -10,6 +10,7 @@ import socket
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import psutil
@@ -24,7 +25,7 @@ from .export import to_ply
 from .fusion import Map
 from .live import DEFAULT_RADIUS, RADII, LiveMap
 from .precision import PROFILES
-from .protocol import MAX_PACKET, decode
+from .protocol import MAX_PACKET, decode, gravity_reference
 from .render import Renderer
 from .tracking import Tracker
 
@@ -73,10 +74,12 @@ class Pairing:
 
 
 class Studio:
-    def __init__(self, key, depth=None):
+    def __init__(self, key, depth=None, vision=None):
         self.key = key
         self.pairing = Pairing()
         self.depth = depth
+        self.vision = vision
+        self.inference = ThreadPoolExecutor(1) if vision is not None else None
         self.gpu = ThreadPoolExecutor(1)
         self.renderer = self.gpu.submit(Renderer).result()
         # GL contexts are thread-affine. Depth processing must not compete
@@ -131,6 +134,9 @@ class Studio:
             self.worker.submit(cloud.prepare)
             self.cloud = cloud
             self.quality = preset
+            if self.input_version == 3:
+                self.tracker.new_geometry(preset)
+                self.metrics = self.tracker.metrics()
             self.data = cloud.data
             self.live_reach = None
             self.changed()
@@ -153,6 +159,7 @@ class Studio:
         if initial:
             ready.result()
         self.tracker = Tracker()
+        self.input_version = None
         self.metrics = self.tracker.metrics()
         self.rig = None
         self.points = 0
@@ -171,6 +178,8 @@ class Studio:
         await asyncio.wrap_future(self.worker.submit(self.cloud.close))
         await asyncio.wrap_future(self.worker.submit(self.filter.close))
         self.worker.shutdown()
+        if self.inference:
+            self.inference.shutdown()
         self.gpu.shutdown()
 
     def snapshot(self, region):
@@ -208,6 +217,9 @@ class Studio:
             if enabled:
                 cloud = self.new_cloud(True)
                 self.quality = self.next_quality
+                if self.input_version == 3:
+                    self.tracker.new_geometry(self.quality)
+                    self.metrics = self.tracker.metrics()
                 self.worker.submit(self.filter.reset)
                 self.region = None
                 self.epoch = self.revision + 1
@@ -295,7 +307,8 @@ class Studio:
         return {
             "type": "status",
             "version": 1,
-            "frame_versions": [1, 2],
+            "frame_versions": [1, 2, 3] if self.vision is not None else [1, 2],
+            "gravity_controls": int(self.vision is not None),
             "view_controls": 2,
             "filter_controls": 1,
             "live_controls": 1,
@@ -310,12 +323,24 @@ class Studio:
             "map_points": self.stored,
             "removed": self.removed,
             "gpu_filter": self.filter.ctx is not None,
-            "gpu_clean": self.cloud.gpu_clean,
+            "gpu_clean": self.cloud.gpu_clean and self.input_version != 3,
             "gpu_order": self.renderer.gpu_order,
             "observed_sides": True,
             "merged": 0,
             "pending": 0,
             "filtered": 0,
+            "map_matches": 0,
+            "ai_matches": 0,
+            "coview_matches": 0,
+            "revisit_matches": 0,
+            "loop_moved": 0,
+            "loop_merged": 0,
+            "loop_events": 0,
+            "loop_merged_total": 0,
+            "depth_model": getattr(self.vision, "model_name", ""),
+            "feature_engine": "xfeat"
+            if getattr(self.vision, "features", None)
+            else "orb",
             "state": self.state,
             "source": self.source,
             "mode": self.mode,
@@ -333,7 +358,8 @@ class Studio:
             "rss_mb": round(psutil.Process().memory_info().rss / 1048576, 1),
             "gpu": self.renderer.name,
             "revision": self.revision,
-            "ai": self.depth is not None,
+            "ai": self.depth is not None
+            or getattr(self.vision, "provider", None) == "CUDAExecutionProvider",
             "filled": self.filled,
             "quality_controls": 1,
             "quality": self.quality,
@@ -341,29 +367,50 @@ class Studio:
             "voxel_mm": round(1000 * self.cloud.voxel, 1),
         }
 
-    async def accept(self, data, last):
+    async def accept(self, data, last, gravity=None):
         start = time.perf_counter()
         seq, frame = await asyncio.to_thread(decode, data)
+        if (
+            gravity is not None
+            and frame.mode == "vision"
+            and (seq, frame.time) == gravity[:2]
+        ):
+            frame = replace(frame, gravity_up=gravity[2])
         if frame.time <= last:
             raise ValueError("stale pose")
 
         def process():
             nonlocal reach
+            vision = frame.mode == "vision"
+            version = 3 if vision else (2 if frame.anchor_id else 1)
+            if self.input_version not in (None, version):
+                raise ValueError("different capture format: reset required")
+            if vision and self.input_version is None:
+                if self.vision is None:
+                    raise ValueError("RGS3 unavailable: run Start.cmd")
+                from .vision import VisionTracker
+
+                self.tracker = VisionTracker(self.vision, self.inference, self.quality)
+            self.input_version = version
             measured = self.tracker.align(frame, live=self.live_mode)
             self.tracker.status.update(merged=0, pending=0, filtered=0)
-            if measured is None or frame.depth is None:
+            if measured is None or measured.depth is None:
                 self.cloud.break_streak()
                 return self.points, self.data, 0, 0, 0
-            if frame.depth_time <= self.depth_stamp:
+            if measured.depth_time <= self.depth_stamp:
                 return self.points, self.data, 0, 0, 0
-            if self.live_mode and not frame.depth.any():
+            if self.live_mode and not measured.depth.any():
                 self.cloud.break_streak()
                 return self.points, self.data, 0, 0, 0
             if self.tracker.reacquired:
                 self.filter.reset()
             evidence = measured
             far = 5.0 if self.source == "loading" else self.far
-            ticket = self.cloud.queue_reconcile(evidence, self.region, far)
+            ticket = (
+                None
+                if vision
+                else self.cloud.queue_reconcile(evidence, self.region, far)
+            )
             filled = 0
             if (
                 self.depth is not None
@@ -388,14 +435,43 @@ class Studio:
                 live_radius=self.cloud.live_radius,
                 profile=PROFILES[self.quality],
             )
-            self.depth_stamp = frame.depth_time
+            self.depth_stamp = measured.depth_time
             self.tracker.status.update(stats)
             if self.filter.ctx is None and self.cloud.gpu_clean:
                 self.cloud.close()
-            removed = self.cloud.reconcile(evidence, self.region, far, ticket=ticket)
+            if vision:
+                # Monocular estimates must never clear real or estimated
+                # surfaces by ray carving. Only the user-selected live radius applies.
+                removed = 0
+                # Use the current full map, after any permitted live-radius
+                # eviction, to merge new observations into established surfels.
+                if len(samples):
+                    if self.tracker.pending_loop is not None and self.region is None:
+                        _, correction = self.tracker.pending_loop
+                        moved, merged = self.cloud.realign(correction)
+                        self.tracker.pending_loop = None
+                        if moved:
+                            self.tracker.corrected(correction, moved, merged)
+                    if self.live_mode:
+                        self.cloud.prune(measured.translation)
+                    samples, matched = self.filter.associate_map(
+                        self.cloud,
+                        samples,
+                        clean,
+                        self.region,
+                    )
+                    self.tracker.status["map_matches"] = matched
+            else:
+                removed = self.cloud.reconcile(
+                    evidence, self.region, far, ticket=ticket
+                )
             expired = self.live_mode and self.expired != self.cloud.expired
             if len(samples):
-                self.cloud.integrate(samples, eye=clean.translation)
+                self.cloud.integrate(
+                    samples,
+                    eye=clean.translation,
+                    group=self.tracker.group if vision else 0,
+                )
                 self.tracker.integrated += 1
             if self.live_mode:
                 reach = self.cloud.reach(evidence.translation)
@@ -448,11 +524,17 @@ class Studio:
             await ws.prepare(request)
             self.pairing.observe(request, "online")
             last = 0
+            pending_gravity = None
             await ws.send_json(self.info())
             async for msg in ws:
                 try:
                     if msg.type == WSMsgType.TEXT:
+                        pending_gravity = None
                         cmd = json.loads(msg.data)
+                        if isinstance(cmd, dict) and cmd.get("type") == "gravity":
+                            if self.vision is not None and self.state == "scanning":
+                                pending_gravity = gravity_reference(cmd)
+                            continue
                         if not isinstance(cmd, dict) or cmd.get("type") not in (
                             "start",
                             "pause",
@@ -475,16 +557,20 @@ class Studio:
                         }[c]
                         await ws.send_json(self.info())
                     elif msg.type == WSMsgType.BINARY:
+                        gravity, pending_gravity = pending_gravity, None
                         if self.state != "scanning":
                             raise ValueError("start required")
-                        last, ack = await self.accept(msg.data, last)
+                        last, ack = await self.accept(msg.data, last, gravity)
                         await ws.send_json(ack)
+                    else:
+                        pending_gravity = None
                 except (
                     ValueError,
                     OSError,
                     OverflowError,
                     Image.DecompressionBombError,
                 ) as e:
+                    pending_gravity = None
                     await ws.send_json({"type": "error", "message": str(e)[:120]})
         finally:
             self.pairing.observe(request, "closed" if ws.prepared else "failed")
@@ -628,8 +714,8 @@ def local_ip():
     )
 
 
-def create_app(key, depth=None, lan=None):
-    studio = Studio(key, depth)
+def create_app(key, depth=None, lan=None, *, vision=None):
+    studio = Studio(key, depth, vision)
     token = secrets.token_urlsafe(18)
     apk = ROOT / "builds" / "LiveScan.apk"
 
@@ -767,7 +853,7 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument(
-        "--ai", action="store_true", help="CUDA-assisted Raw Depth gap filling"
+        "--ai", action="store_true", help="Accelerate RGB depth estimation with CUDA"
     )
     args = parser.parse_args()
     path = ROOT / ".scan-key"
@@ -781,21 +867,25 @@ def main():
     if args.host == "0.0.0.0":
         lan = f"{local_ip()}:{args.port}"
         print(f"LAN {lan}   Open the PC workbench to pair.", flush=True)
-    depth = None
-    if args.ai:
-        from .depth import Depth
+    from .indoor import FULL, HALF, Indoor
 
-        depth = Depth()
+    vision = None
+    if FULL.is_file() or HALF.is_file():
+        vision = Indoor(args.ai)
         print(
-            "Depth:",
-            depth.provider,
-            depth.precision,
-            "CC",
-            depth.capability,
-            flush=True,
+            "Vision:", vision.model_name, vision.provider, vision.precision, flush=True
+        )
+    elif args.ai:
+        raise RuntimeError("Install indoor depth weights with Start-AI.cmd")
+    else:
+        print(
+            "No indoor weights. Demo only. Run Start.cmd to enable Camera2.", flush=True
         )
     web.run_app(
-        create_app(key, depth, lan), host=args.host, port=args.port, access_log=None
+        create_app(key, lan=lan, vision=vision),
+        host=args.host,
+        port=args.port,
+        access_log=None,
     )
 
 

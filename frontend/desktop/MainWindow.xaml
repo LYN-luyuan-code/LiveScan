@@ -224,7 +224,7 @@
         </Border>
        </Grid>
        <Grid x:Name="ModeRow" Margin="0,16,0,14">
-        <TextBlock Style="{StaticResource Label}" Text="CUDA 深度辅助"/>
+        <TextBlock Style="{StaticResource Label}" Text="CUDA 深度加速"/>
         <CheckBox x:Name="AiOption" VerticalAlignment="Center" HorizontalAlignment="Right" Cursor="Hand" IsEnabled="False" ToolTip="停止服务后可以切换启动模式">
          <CheckBox.Template>
           <ControlTemplate TargetType="CheckBox">

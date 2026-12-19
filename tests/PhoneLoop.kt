@@ -2,8 +2,6 @@ package lan.rgs
 
 import java.io.ByteArrayInputStream
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -21,7 +19,7 @@ private class HistoryFixture(private val path: Path) : HistoryFile {
     fun reopen() = DeviceHistory(this) { secret }
 }
 
-// Exercise the production Kotlin Link + Packet classes without pretending to run ARCore.
+// Exercise the Camera2 packet and networking classes with synthetic JPEG input.
 fun main(args: Array<String>) {
     val callback = AtomicInteger()
     val dir = Files.createTempDirectory("rgs-jvm-")
@@ -42,10 +40,6 @@ fun main(args: Array<String>) {
     try {
         val jpg = File("builds/jvm/fixture.jpg").readBytes()
         val k = Lens(215f,215f,128f,96f)
-        val n = 256*192
-        val mm = ByteBuffer.allocate(2*n).order(ByteOrder.LITTLE_ENDIAN).apply {
-            repeat(n) { putShort((1400 + (it%256)*2).toShort()) }
-        }.array()
         val first = args[0].toInt()
         val second = args[1].toInt()
         check(first != second)
@@ -64,7 +58,7 @@ fun main(args: Array<String>) {
         check(paired.toList() == listOf(a))
         storage.reopen().rename(a, "书房电脑")
         check(storage.reopen().list().single().title == "书房电脑")
-        check(link.frameVersion()==2)
+        check(link.frameVersion()==3)
         until { link.quality() == "balanced" && link.nextQuality() == "balanced" }
         check(!link.setQuality("test"))
         check(link.setQuality("high"))
@@ -81,8 +75,6 @@ fun main(args: Array<String>) {
         until { link.liveMode() == true && !link.liveBusy() }
         check(link.setLiveRadius(3.0))
         until { link.liveRadius() == 3.0 && !link.liveRadiusBusy() }
-        val q = floatArrayOf(0f,0f,0f,1f)
-        val points = List(48) { i -> Feature(i, (i%8-4)*.12f, (i/8-3)*.15f, -1.66f, .92f) }
         val motion = ViewMotion(1f) { link.changeView(it) }
         val rect = ModelRect(960,640)
         motion.touch(rect,listOf(Contact(0,XY(380f,280f))),true)
@@ -90,14 +82,9 @@ fun main(args: Array<String>) {
         check(motion.current == ViewCommand(yaw=-30f,pitch=15f))
         for (i in 1..9) {
             val t = System.nanoTime()
-            val d = when(i) {
-                1 -> null
-                2 -> Depth(t,256,192,k,mm)
-                else -> Depth(t,256,192,k,mm,ByteArray(n) { 220.toByte() })
-            }
-            val anchor = World(55L, FloatArray(3), q, t, points)
-            val frame = Capture(t,t,256,192,k,floatArrayOf(.01f*i,0f,0f),q,d,anchor)
-            link.send(link.ticket()!!,frame,jpg)
+            val frame = Capture(t,256,192,k)
+            if (i == 1) check(link.wantsGravity())
+            link.send(link.ticket()!!,frame,jpg,floatArrayOf(0f,-1f,0f))
             until { link.ticket()!=null }
         }
         link.command("pause")

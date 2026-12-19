@@ -126,17 +126,20 @@ class Link(private val image: (ByteString) -> Unit) {
     private var resumeScan = false
     private var blocked: ConnectionProblem? = null
     private var desired = ""
-    private var newWorld = true
+    private var needFreshMap = true
     private var resetPending = false
     private var previousMap = false
     private var actual = ""
     private var pending = ""
     private var commandAt = 0L
     private val inflight = linkedMapOf<Int,Long>()
-    private var version = 1
-    private var mapId: Long? = null
+    private var version = 0
+    private var gravityEnabled = false
+    private var gravityDone = false
+    private var lastFrameNs = 0L
     private var resetSerial = 0L
     private var alignment = ""
+    private var level = ""
     private var matches = 0
     private var rejected = 0
     private var reason = ""
@@ -193,12 +196,14 @@ class Link(private val image: (ByteString) -> Unit) {
             ready = false
             if (this === scan) {
                 epoch++
+                version = 0
+                gravityEnabled = false
                 scanSerial++
                 actual = ""
                 // An interrupted reset is ambiguous. Never replay it on another socket.
                 if (resetPending) {
                     resetPending = false
-                    newWorld = true
+                    needFreshMap = true
                     desired = ""
                     error = "重置未确认，请核对电脑地图"
                 }
@@ -289,7 +294,11 @@ class Link(private val image: (ByteString) -> Unit) {
                     val first = !ready
                     if (first) {
                         val versions = msg.optJSONArray("frame_versions")
-                        extended = versions != null && (0 until versions.length()).any { versions.optInt(it) == 2 }
+                        extended = versions != null && (0 until versions.length()).any { versions.opt(it) == 3 }
+                        if (!extended) {
+                            block(ConnectionProblem("需要 RGS3，请升级电脑服务并启用纯视觉模型",true))
+                            return@synchronized
+                        }
                         controls = msg.optInt("view_controls") == 2
                     }
                     lastStatus = now()
@@ -298,28 +307,31 @@ class Link(private val image: (ByteString) -> Unit) {
                     delay = 500
                     label = "在线"
                     if (this === scan) {
+                        gravityEnabled = msg.opt("gravity_controls") == 1
+                        if (inflight.isEmpty()) feedback(msg)
+                        if (msg.optString("alignment") == "vision" || msg.optInt("map_points") > 0)
+                            gravityDone = true
                         val state = msg.optString("state")
                         if (first) {
-                            val offered = if (extended) 2 else 1
-                            if (version != offered) newWorld = true
-                            version = offered
+                            version = 3
                             val source = msg.optString("source")
                             val empty = source == "none" && msg.optInt("frames",-1) == 0 &&
                                 msg.optInt("points") == 0 && msg.optInt("map_points") == 0
                             previousMap = !empty
-                            if (source != "phone" || mapId == null) newWorld = true
+                            if (source != "phone" || lastFrameNs == 0L || msg.optInt("frame_version",3) != 3)
+                                needFreshMap = true
                         } else if (pending == "reset") {
                             if (state != "idle") {
                                 retry("重置未确认")
                                 return@synchronized
                             }
-                            startLocalWorld()
+                            beginMap()
                         }
                         actual = if (first) "" else state
                         pending = ""
                         reconcile()
                     } else {
-                        if (first) dirty = extended || hasView
+                        if (first) dirty = hasView
                         receiveLive(msg)
                         receiveQuality(msg)
                         range = ScanRange.from(msg)
@@ -349,19 +361,19 @@ class Link(private val image: (ByteString) -> Unit) {
                     val sentAt = inflight.remove(msg.optLong("seq").toInt()) ?: return@synchronized
                     rtt = "${now()-sentAt} ms"
                     count++
+                    if (msg.optString("alignment") == "vision") gravityDone = true
                     error = ""
                     feedback(msg)
                 }
                 "error" -> if (this === scan) {
                     inflight.keys.firstOrNull()?.let { inflight.remove(it) }
                     val detail = msg.optString("message")
-                    if (detail.contains("anchor",true) || detail.contains("reset",true) ||
-                        detail.contains("version",true) || detail.contains("锚点") || detail.contains("重置")) {
-                        newWorld = true
+                    if (detail.contains("reset",true) || detail.contains("version",true) || detail.contains("重置")) {
+                        needFreshMap = true
                         previousMap = true
                         desired = ""
                         epoch++
-                        error = "地图不匹配，请重置"
+                        error = "地图输入不兼容，请先检查电脑地图"
                     } else error = "PC 拒绝数据"
                     if (pending.isNotEmpty()) retry("控制失败")
                 } else {
@@ -389,6 +401,11 @@ class Link(private val image: (ByteString) -> Unit) {
     private fun feedback(msg: JSONObject) {
         if (!msg.has("alignment")) return
         alignment = msg.optString("alignment")
+        level = when (msg.optString("level_source")) {
+            "gravity" -> " · 重力校平"
+            "camera" -> " · 首帧方向"
+            else -> ""
+        }
         matches = msg.optInt("matches")
         reason = safeText(msg.optString("reason")).take(28)
     }
@@ -449,7 +466,7 @@ class Link(private val image: (ByteString) -> Unit) {
         val choices = if (mode != null) ScanRange.advertisedRadii(msg) else emptyList()
         val meters = (msg.opt("live_radius_m") as? Number)?.toDouble()?.takeIf { it in choices }
         // Reach is the measured full map, independent of the selected region.
-        // Until the next depth frame it can exceed a just-reduced radius.
+        // Until the next localized frame it can exceed a just-reduced radius.
         reach = if (mode == true && meters != null && msg.optInt("map_points",msg.optInt("points",-1)) != 0)
             (msg.opt("live_reach_m") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
             else null
@@ -464,7 +481,10 @@ class Link(private val image: (ByteString) -> Unit) {
             notice = if (!accepted) "电脑未确认实时半径" else "实时半径已设为 $meters 米"
         }
         if (live != mode) {
-            if (mode == true) picked = false
+            if (mode == true) {
+                if (live == false) gravityDone = false
+                picked = false
+            }
             live = mode
             liveRevision++
         }
@@ -540,12 +560,16 @@ class Link(private val image: (ByteString) -> Unit) {
 
     @Synchronized fun alignmentText(): String {
         if (!scan.ready) return ""
-        if (version == 1) return "兼容模式 · 旧服务不支持锚点"
         val label = when (alignment) {
-            "hold" -> "拒融 · $reason"
-            "features" -> "特征校正"
-            "anchor" -> "锚点定位"
-            else -> "等待配准"
+            "hold" -> when (reason) {
+                "dark" -> "光线不足 · 可开补光"
+                "texture" -> "纹理不足 · 换个角度"
+                "motion" -> "运动过快 · 放慢移动"
+                "lost" -> "定位丢失 · 返回已扫区域"
+                else -> "定位暂停 · 保留地图"
+            }
+            "vision" -> "视觉定位$level"
+            else -> "等待电脑定位"
         }
         return "$label   匹配 $matches   拒融 $rejected"
     }
@@ -589,7 +613,7 @@ class Link(private val image: (ByteString) -> Unit) {
         val target = requireNotNull(lanAddress(host,port))
         require(code.matches(Regex("[a-zA-Z0-9]{8,128}")))
         disconnect()
-        if (address != target || key != code) newWorld = true
+        if (address != target || key != code) needFreshMap = true
         address = target
         key = code
         pairedOnce = onPaired
@@ -648,31 +672,33 @@ class Link(private val image: (ByteString) -> Unit) {
         client.connectionPool.evictAll()
     }
 
-    private fun startLocalWorld() {
+    private fun beginMap() {
         picked = false
         liveRevision++
         resetSerial++
         epoch++
-        mapId = null
+        lastFrameNs = 0L
+        gravityDone = false
         inflight.clear()
         alignment = ""
+        level = ""
         rejected = 0
         matches = 0
         resetPending = false
-        newWorld = false
+        needFreshMap = false
         previousMap = false
     }
 
     private fun reconcile() {
         if (!scan.ready || pending.isNotEmpty()) return
-        if (desired == "start" && newWorld && !resetPending) {
+        if (desired == "start" && needFreshMap && !resetPending) {
             if (previousMap) {
                 error = "已有手机地图或其他数据，请先核对地图"
                 desired = ""
                 return
             }
             // A verified empty server needs only start. Reset is user-only.
-            startLocalWorld()
+            beginMap()
         }
         val cmd = if (resetPending) "reset" else desired
         if (cmd.isEmpty() || cmd == "start" && actual == "scanning" ||
@@ -809,28 +835,45 @@ class Link(private val image: (ByteString) -> Unit) {
     }
 
     private fun scanning() = actual == "scanning" && desired == "start" && pending.isEmpty() && !resetPending
+    @Synchronized fun canChangeLens() = !resumeScan && desired != "start" && !resetPending &&
+        pending.isEmpty() && inflight.isEmpty() && actual != "scanning"
+
     @Synchronized fun ticket(): Long? {
-        val limit = if (version == 2 && mapId != 0L) 2 else 1
+        if (version != 3 || !scan.ready) return null
+        val limit = 2
         if (inflight.isNotEmpty() && (now()-inflight.values.first() > 120L ||
                 (scan.socket?.queueSize() ?: 0L) > 512*1024L)) return null
         return if (scanning() && inflight.size < limit) epoch else null
     }
-    fun send(token: Long, frame: Capture, jpeg: ByteArray) {
+    @Synchronized fun wantsGravity() = scan.ready && gravityEnabled && !gravityDone
+
+    fun send(token: Long, frame: Capture, jpeg: ByteArray) = send(token,frame,jpeg,null)
+
+    fun send(token: Long, frame: Capture, jpeg: ByteArray, up: FloatArray?) {
         val number = synchronized(this) {
-            if (ticket() != token) return
+            if (ticket() != token || frame.time <= lastFrameNs) return
             ++seq
         }
-        // Packet allocation, feature validation and copies must not block the
+        // Packet allocation, validation and copies must not block the
         // camera, the gesture thread or the independent JPEG receiver.
         val packet = frame.encode(number,jpeg).toByteString()
         synchronized(this) {
             if (ticket() != token || number != seq) return
-            val id = frame.anchor?.id ?: 0L
-            if (id != 0L && version != 2 || mapId != null && mapId != id) {
-                error = "锚点或版本已变，请重置"
-                return
+            if (frame.time <= lastFrameNs) return
+            // Only the scan socket can negotiate this. Keep the two sends
+            // under the same lock so no control or later frame can intervene.
+            if (wantsGravity() && up != null && up.size == 3 &&
+                up.fold(0f) { n,x -> n+x*x } in .95f*.95f..1.05f*1.05f) {
+                val vector = org.json.JSONArray()
+                for (value in up) vector.put(value.toDouble())
+                val msg = JSONObject().put("type","gravity").put("seq",number.toLong() and 0xffffffffL)
+                    .put("time_ns",frame.time).put("up",vector)
+                if (scan.socket?.send(msg.toString()) != true) {
+                    scan.retry("发送失败")
+                    return
+                }
             }
-            mapId = id
+            lastFrameNs = frame.time
             inflight[number] = now()
             if (scan.socket?.send(packet) != true) scan.retry("发送失败")
         }
